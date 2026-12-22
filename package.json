@@ -17,7 +17,7 @@
     "coord:claim": "node scripts/coord/claim.mjs",
     "coord:setup": "node scripts/coord/setup.mjs",
     "dev": "vite",
-"build": "tsc -p tsconfig.nozenith.json && vite build",
+"build": "tsc -p tsconfig.nozenith.json && env -u VERCEL vite build",
     "preview": "vite preview",
     "test": "node scripts/test-all.mjs",
     "test:serial": "tsx scripts/smoke.ts && tsx scripts/smoke-biobuzz/index.ts",
