@@ -5,6 +5,7 @@ import { DEFAULT_SPEC } from '../../sim/specDefaults';
 import {
   BB3_HEIGHT_MAX,
   BB3_HEIGHT_MIN,
+  BB3_HEIGHT_MIN_PRE17,
   bbDeployedHeightIn,
   BB_HOOD_DEFAULT_DEG,
   BB_HOOD_MAX_DEG,
@@ -14,18 +15,19 @@ import {
   BB_STORAGE_MIN,
   bbMassLimits,
   bbMountFits,
-  bbSizeLimits,
+  bbPrismLimits,
   bbSnapSize,
   bbStorageMax,
   BB_HALF_X,
   BB_HALF_Y,
-  BB_FIXED_FLY_DEFAULT,
   BB_FIXED_HOOD_DEFAULT_DEG,
   BB_FIXED_HOOD_MAX_DEG,
   BB_FIXED_HOOD_MIN_DEG,
 } from './config';
 import { coerceFlywheel } from '../../sim/flywheelSpec';
+import { onDial, SANDBOX_LIMITS } from '../../sim/sandboxLimits';
 import {
+  BB_INTAKE_ARMS,
   BB_INTAKE_FEEDS,
   BB_LIFT_KINDS,
   BB_LIFT_POSITIONS,
@@ -39,6 +41,7 @@ import {
   bbDefaultFeed,
   bbFoldTwinMount,
   bbIntakeKindOf,
+  bbRampEdgeOf,
   bbLauncherBlocker,
   bbLauncherOf,
   bbLiftOf,
@@ -57,6 +60,9 @@ import {
   bbShooterEdgeOf,
   isTurreted,
 } from './mounts';
+
+import { bbFitBuild } from './deck';
+import { bbAutoIntakeArm, bbIntakeArmFits, bbIntakeArmMatters } from './intakeStage';
 
 /**
  * THE BIOBUZZ ARM OF `coerceSpec`, IN A LEAF MODULE.
@@ -112,7 +118,8 @@ export const BB_DEFAULT_SPEC: RobotSpec = { ...DEFAULT_SPEC, ...BB_PRESETS[0] };
  *                                 Tube — resolved from `raw` and written, flat mirrors included,
  *                                 BEFORE anything below reads it
  *   1. INTAKE MOUNT             → an enum, and it feeds the ranges below
- *   2. SIZE                     → per-mount envelope (`bbSizeLimits`)
+ *   2. SIZE                     → per-mount envelope (`bbPrismLimits`), and the cells the launcher
+ *                                 and the Box Tube fit in on it (`bbFitBuild`, `deck.ts`)
  *   3. MASS                     → drivetrain × the loadout's mechanism floor
  *   4. HOPPER                   → footprint × launcher × mount (`bbStorageMax`)
  *
@@ -170,12 +177,15 @@ export function coerceBiobuzzSpec(raw: RobotSpec, base: RobotSpec = BB_DEFAULT_S
    * THE SETPOINT FLYWHEEL — the FIXED launcher's speed, and only its. Every other launcher solves
    * its own throw, so a `flywheel` left on a turret or a dumper (a build switched over in the
    * builder, a hand-edited save) is dropped rather than carried as hardware the robot does not
-   * have. A fixed launcher without one gets the kit's (`BB_FIXED_FLY_DEFAULT`). The shared pass in
-   * `coerceSpec` has already shaped whatever arrived (`coerceFlywheel`); it is re-shaped here so a
-   * direct call cannot smuggle a malformed one, and re-shaping is idempotent.
+   * have. A fixed launcher WITHOUT one solves its hood and its speed per shot (`bbFixedSolved`),
+   * which is what a standard robot is (`standardizeSpec` takes the wheel off it); this pass used to
+   * put the kit's wheel on every fixed launcher, so nothing saved or recorded before 2026-12-25 reads
+   * as one by accident. The shared pass in `coerceSpec` has already shaped whatever arrived
+   * (`coerceFlywheel`); it is re-shaped here so a direct call cannot smuggle a malformed one, and
+   * re-shaping is idempotent.
    */
-  if (mech.launcher.kind === 'fixed') {
-    const fly = coerceFlywheel(raw.flywheel) ?? { ...BB_FIXED_FLY_DEFAULT, rpm: [...BB_FIXED_FLY_DEFAULT.rpm] };
+  const fly = mech.launcher.kind === 'fixed' ? coerceFlywheel(raw.flywheel, !!raw.sandbox) : undefined;
+  if (fly) {
     // ONE SETPOINT in this game: both kit robots run one, and the pad has no button left to step a
     // preset with (D-DOWN is unbound on purpose), so a presets wheel keeps its first speed
     out.flywheel = fly.mode === 'presets' ? { ...fly, mode: 'fixed', rpm: [fly.rpm[0]] } : fly;
@@ -186,23 +196,69 @@ export function coerceBiobuzzSpec(raw: RobotSpec, base: RobotSpec = BB_DEFAULT_S
   delete out.launcher;
   delete out.hoodDeg;
 
+  // 0b) HEIGHT (3D physics, Day 1 seam — `docs/biobuzz/plan-3d.md`). Before the size, because how far an
+  // intake folds in goes with how high the deck over it is (`legal.ts`). Present and finite ⇒ clamped to
+  // `BB3_HEIGHT_MIN..MAX`, the builder slider's own range; anything else (absent, a string, NaN, Infinity off a spoofed
+  // wire spec) is DROPPED rather than clamped to a boundary that would look like a deliberate
+  // choice nobody made. The 2D pipeline never reads this field either way.
+  //
+  // SNAPPED TO THE DIAL'S 1-in STEP for the same reason the two sizes above are: a clamp is not
+  // a repair for a value that is already in range, and a 15-digit height would print the same
+  // way a 15-digit width did. Both bounds are whole inches, so rounding cannot leave the range.
+  //
+  // AN IMPORTED ROBOT'S HEIGHT IS ITS CAD's (`imported.heightIn`, the measured truth), rounded UP
+  // onto the dial and clamped to its range — up, so the cap `bbMechEnvelopes`/the 3D bands are
+  // built under never shaves the top off the model — and it declares NO stow height: the CAD is
+  // the starting configuration, already inside R102's cube, so stowed and deployed are one height.
+  // ITS FLOOR IS 12, not the dial's 14: 14 is what a standard robot needs under its launcher.
+  if (out.imported && Number.isFinite(out.imported.heightIn)) {
+    out.heightIn = clamp(Math.ceil(out.imported.heightIn), BB3_HEIGHT_MIN_PRE17, BB3_HEIGHT_MAX);
+  } else if (typeof raw.heightIn === 'number' && Number.isFinite(raw.heightIn)) {
+    out.heightIn = out.sandbox ? onDial(raw.heightIn, SANDBOX_LIMITS.heightIn, BB3_HEIGHT_MAX) : Math.round(clamp(raw.heightIn, BB3_HEIGHT_MIN, BB3_HEIGHT_MAX));
+  } else {
+    delete out.heightIn;
+  }
+
   // 1) INTAKE MOUNT. Resolved through `bbIntakeMountOf` so the legacy `intakeSide` boolean
   // still migrates, then checked for BUILDABILITY: a mount whose sweepers cannot fit the
   // expansion prism is not a legal build, and the honest repair is to fall back to the single
   // front sweeper rather than to silently shrink a chassis the player sized on purpose.
   let mount = bbIntakeMountOf(out);
   if (!(BB_INTAKE_MOUNTS as readonly string[]).includes(mount)) mount = BB_DEFAULT_INTAKE_MOUNT;
-  if (!bbMountFits({ ...out, intakeMount: mount }, mount)) mount = 'front';
+  // ...a shorter reach first, so the mouths stay where the player put them, then the one front mouth
+  const rampEdge = raw.bbMech?.intake?.rampEdge;
+  let asked = rampEdge !== undefined && out.bbMech?.intake ? { ...out.bbMech, intake: { ...out.bbMech.intake, rampEdge } } : out.bbMech;
+  const holds = (m: BbIntakeMount, intake: RobotSpec['intake']): boolean => bbMountFits({ ...out, bbMech: asked, intake, intakeMount: m }, m);
+  if (!holds(mount, out.intake)) {
+    if (holds(mount, 'sloped')) out.intake = 'sloped';
+    else {
+      mount = 'front';
+      if (!holds(mount, out.intake)) out.intake = 'sloped';
+      // ...and no chassis of any size holds a FLOWER ramp beside a double turret and a Box Tube: with the ramp on its way
+      // down and the tube's arm out it is over R105's 24 in. The launcher and the tube stay, on a plain sweeper
+      if (!out.imported && !holds(mount, 'sloped') && out.bbMech?.intake?.kind === 'ramp') {
+        out.bbMech = { ...out.bbMech, intake: { ...out.bbMech.intake, kind: 'sweeper' } };
+        asked = out.bbMech;
+      }
+    }
+  }
   out.intakeMount = mount as BbIntakeMount;
   // MIRROR the deprecated boolean, so a spec routed through an older peer round-trips to the
   // nearest legal mount instead of resetting to the default.
   out.intakeSide = out.intakeMount === 'side';
+  // THE RAMP'S OWN MOUTH, checked against the mount just resolved and dropped when it names none of
+  // its mouths. Absent stays absent: a spec from before it existed has a ramp on both, and the live
+  // default is `standardizeSpec`'s to write.
+  if (rampEdge !== undefined && out.bbMech?.intake) {
+    const intake: BbIntakeSpec = { ...out.bbMech.intake, rampEdge };
+    if (bbRampEdgeOf({ ...out, bbMech: { ...out.bbMech, intake } })) out.bbMech = { ...out.bbMech, intake };
+  }
 
   // 2) SIZE, from the resolved intake mount (which is why step 1 runs first).
   // LENGTH FIRST, then the width range read off the clamped length: which R105.A rectangle can
-  // hold the build depends on it (`bbSizeLimits`).
-  const lenLim = bbSizeLimits(out);
-  // When a mount leaves nothing legal, `bbSizeLimits` reports max < min on purpose. Clamping
+  // hold the build depends on it (`bbPrismLimits`).
+  const lenLim = bbPrismLimits(out);
+  // When a mount leaves nothing legal, `bbPrismLimits` reports max < min on purpose. Clamping
   // to an inverted range would produce the MAX (i.e. a robot smaller than the floor), so
   // widen to the floor.
   //
@@ -211,9 +267,21 @@ export function coerceBiobuzzSpec(raw: RobotSpec, base: RobotSpec = BB_DEFAULT_S
   // which an older coercer wrote and a save still carries — sailed through every later pass and
   // the builder printed it. Snapping heals the stored spec on load, and it happens HERE rather
   // than in the builder so that what is sent, saved, simulated and keyed is the snapped number.
-  out.length = bbSnapSize(clampFinite(out.length, lenLim.minLength, Math.max(lenLim.minLength, lenLim.maxLength), base.length));
-  const size = bbSizeLimits(out);
-  out.width = bbSnapSize(clampFinite(out.width, size.minWidth, Math.max(size.minWidth, size.maxWidth), base.width));
+  const grid = out.sandbox ? SANDBOX_LIMITS.size.step : undefined;
+  out.length = bbSnapSize(clampFinite(out.length, lenLim.minLength, Math.max(lenLim.minLength, lenLim.maxLength), base.length), grid);
+  const size = bbPrismLimits(out);
+  out.width = bbSnapSize(clampFinite(out.width, size.minWidth, Math.max(size.minWidth, size.maxWidth), base.width), grid);
+  // ...AND ITS LAUNCHER AND BOX TUBE ON IT: each moves to the nearest cell it has a place in at this
+  // size, and where there is none the chassis grows to the smallest that has one (`deck.ts`). Nothing
+  // is ever taken off
+  const fit = bbFitBuild(out);
+  if (fit) {
+    out.length = fit.length;
+    out.width = fit.width;
+    out.bbMech = fit.bbMech;
+    out.shooterMount = fit.bbMech!.launcher.mount;
+    out.shooterRear = out.shooterMount === 'back';
+  }
 
   // 3) MASS, from the BUILD — a bare chassis per drivetrain plus every mechanism bolted to it
   // (`bbMassLimits`). R104 says there is NO ROBOT weight limit in BIOBUZZ, so this is the sim's
@@ -236,29 +304,7 @@ export function coerceBiobuzzSpec(raw: RobotSpec, base: RobotSpec = BB_DEFAULT_S
     clampFinite(out.ballStorage, BB_STORAGE_MIN, bbStorageMax(out), base.ballStorage ?? BB_STORAGE_DEFAULT),
   );
 
-  // 5) HEIGHT (3D physics, Day 1 seam — `docs/biobuzz/plan-3d.md`). Independent of every field
-  // above it, so it can run last without affecting their order. Present and finite ⇒ clamped to
-  // `BB3_HEIGHT_MIN..MAX`, the builder slider's own range; anything else (absent, a string, NaN, Infinity off a spoofed
-  // wire spec) is DROPPED rather than clamped to a boundary that would look like a deliberate
-  // choice nobody made. The 2D pipeline never reads this field either way.
-  //
-  // SNAPPED TO THE DIAL'S 1-in STEP for the same reason the two sizes above are: a clamp is not
-  // a repair for a value that is already in range, and a 15-digit height would print the same
-  // way a 15-digit width did. Both bounds are whole inches, so rounding cannot leave the range.
-  //
-  // AN IMPORTED ROBOT'S HEIGHT IS ITS CAD's (`imported.heightIn`, the measured truth), rounded UP
-  // onto the dial and clamped to its range — up, so the cap `bbMechEnvelopes`/the 3D bands are
-  // built under never shaves the top off the model — and it declares NO stow height: the CAD is
-  // the starting configuration, already inside R102's cube, so stowed and deployed are one height.
-  if (out.imported && Number.isFinite(out.imported.heightIn)) {
-    out.heightIn = clamp(Math.ceil(out.imported.heightIn), BB3_HEIGHT_MIN, BB3_HEIGHT_MAX);
-  } else if (typeof raw.heightIn === 'number' && Number.isFinite(raw.heightIn)) {
-    out.heightIn = Math.round(clamp(raw.heightIn, BB3_HEIGHT_MIN, BB3_HEIGHT_MAX));
-  } else {
-    delete out.heightIn;
-  }
-
-  // 6) THE DECLARED STOW (R102, Day 3 — `docs/biobuzz/plan-3d.md` §3.3). A build taller than
+  // 5) THE DECLARED STOW (R102, Day 3 — `docs/biobuzz/plan-3d.md` §3.3). A build taller than
   // R102's 18-in cube has to fold to start, and a spec MAY say what it folds to.
   //
   // ⚠️ **STRUCTURAL, BECAUSE `RobotSpec` HAS NO SUCH FIELD YET.** Declaring it is a
@@ -278,7 +324,7 @@ export function coerceBiobuzzSpec(raw: RobotSpec, base: RobotSpec = BB_DEFAULT_S
     delete (out as { stowHeightIn?: number }).stowHeightIn;
   } else if (typeof stow === 'number' && Number.isFinite(stow)) {
     (out as { stowHeightIn?: number }).stowHeightIn = Math.round(
-      clamp(stow, BB3_HEIGHT_MIN, bbDeployedHeightIn(out)),
+      clamp(stow, out.sandbox ? SANDBOX_LIMITS.heightIn.min : BB3_HEIGHT_MIN, bbDeployedHeightIn(out)),
     );
   } else {
     delete (out as { stowHeightIn?: number }).stowHeightIn;
@@ -296,7 +342,30 @@ export function coerceBiobuzzSpec(raw: RobotSpec, base: RobotSpec = BB_DEFAULT_S
   delete out.catapultRange;
   delete out.catapultYaw;
   delete out.groundClearance;
+  // a replay's label (`stampReplayRules`), never a robot's own
+  delete out.bbLowDeck;
 
+  // 6) THE INTAKE'S MOUNT, last, because the size, the height and every part on the chassis decide it. Kept only
+  // where it is a real choice: one of the two, one that fits, and not what the build has without it
+  const arm = raw.bbMech?.intake?.arm;
+  if (BB_INTAKE_ARMS.includes(arm!) && arm !== bbAutoIntakeArm(out) && bbIntakeArmFits(out, arm!) && bbIntakeArmMatters(out)) {
+    out.bbMech = { ...out.bbMech!, intake: { ...out.bbMech!.intake!, arm } };
+  }
+
+  return out;
+}
+
+/**
+ * THE HEIGHTS A SPEC WAS RECORDED WITH, before `SIM_PATCH` 17 raised the dial's floor from 12 to 14:
+ * `spec` is the coerced spec, `recorded` the one in the replay. Without it a 12 or 13 in robot would
+ * replay as a 14 in one. An import's height is its CAD's and no floor moved.
+ */
+export function bbRecordedHeights(spec: RobotSpec, recorded: RobotSpec): RobotSpec {
+  if (spec.imported) return spec;
+  const out = { ...spec };
+  const dial = (v: number, hi: number): number => Math.round(clamp(v, BB3_HEIGHT_MIN_PRE17, hi));
+  if (Number.isFinite(recorded.heightIn)) out.heightIn = dial(recorded.heightIn!, BB3_HEIGHT_MAX);
+  if (Number.isFinite(recorded.stowHeightIn)) out.stowHeightIn = dial(recorded.stowHeightIn!, bbDeployedHeightIn({ ...out, bbLowDeck: true }));
   return out;
 }
 
@@ -338,9 +407,11 @@ function coerceBbMech(raw: RobotSpec): BbMechSpec {
   // the FIXED launcher's hood is real and has its own travel (`BB_FIXED_HOOD_*`); every other
   // kind keeps the dumper-era clamp it has always had, so a stored dumper or turret is untouched
   const hoodDeg =
-    kind === 'fixed'
-      ? Math.round(clampFinite(src.hoodDeg, BB_FIXED_HOOD_MIN_DEG, BB_FIXED_HOOD_MAX_DEG, BB_FIXED_HOOD_DEFAULT_DEG))
-      : clampFinite(src.hoodDeg, BB_HOOD_MIN_DEG, BB_HOOD_MAX_DEG, BB_HOOD_DEFAULT_DEG);
+    kind !== 'fixed'
+      ? clampFinite(src.hoodDeg, BB_HOOD_MIN_DEG, BB_HOOD_MAX_DEG, BB_HOOD_DEFAULT_DEG)
+      : raw.sandbox
+        ? onDial(src.hoodDeg, SANDBOX_LIMITS.hood, BB_FIXED_HOOD_DEFAULT_DEG)
+        : Math.round(clampFinite(src.hoodDeg, BB_FIXED_HOOD_MIN_DEG, BB_FIXED_HOOD_MAX_DEG, BB_FIXED_HOOD_DEFAULT_DEG));
   // Built without a `mount2` key for every kind but the double turret, so a stale one is dropped.
   const launcher: BbLauncherSpec =
     kind === 'twinturret'

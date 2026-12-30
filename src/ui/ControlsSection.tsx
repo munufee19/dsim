@@ -56,9 +56,13 @@ import { StickCapture, type PadStickMap } from '../input/padAxes';
 import type { GameId } from '../games/types';
 import { seasonFor } from '../seasons';
 import { visibleSeasons } from '../seasonVisibility';
+import { getCameraPref, setCameraPref, subscribeCameraPref } from '../games/biobuzz/graphics/store';
+import { matchViewOf, matchViews } from './matchView';
+import { moduleFor } from '../games';
 import { OptRow, ToggleRow } from './OptRow';
 import { rangeFill } from './rangeFill';
 import { useCoarsePointer } from './useCoarsePointer';
+import { usePad } from './usePad';
 import { ACTION_LABELS, allGamesPanels, modeColumns, seasonPanels, type BindPanel } from './controlsLayout';
 
 /**
@@ -95,9 +99,13 @@ interface Props {
   /** run the tutorial (roadmap item 6) — absent when the active game has no tutorial, and the
    *  panel is then not rendered at all rather than shown disabled. */
   onTutorial?: () => void;
+  /** run first-time setup again (`FirstSetup.tsx`) */
+  onSetup?: () => void;
   /** the season the player has picked. All games lists its own mechanisms, and the tutorial row
    *  runs its tutorial and names it (design review 12-20). */
   activeGame: GameId;
+  /** a phone's Controller page (`PhoneConfigure`): the controller's half of every panel, and nothing else */
+  padOnly?: boolean;
 }
 
 /**
@@ -210,9 +218,12 @@ function PadSlider({
   );
 }
 
-export function ControlsSection({ bindings, onChange, onEditTouchControls, onTutorial, activeGame }: Props) {
+export function ControlsSection({ bindings, onChange, onEditTouchControls, onTutorial, onSetup, activeGame, padOnly }: Props) {
   const [scope, setScope] = useState<Scope>('all');
   const coarse = useCoarsePointer();
+  const padOn = usePad();
+  const [camera, setCamera] = useState(getCameraPref);
+  useEffect(() => subscribeCameraPref(setCamera), []);
   const [capture, setCapture] = useState<Capture | null>(null);
   /** a confirmation, a refused bind, or what a main edit took from a row this scope does not
    *  show — shown IN PLACE OF the title of the card the edit was made in, so it costs no line of
@@ -260,6 +271,7 @@ export function ControlsSection({ bindings, onChange, onEditTouchControls, onTut
   /** for the capture effects, which depend on `capture` alone (see above) */
   const activeRef = useRef(activeGame);
   activeRef.current = activeGame;
+  const has3d = !!moduleFor(activeGame).scene;
 
   /**
    * ⚠️ PAD NAVIGATION STANDS DOWN WHILE A CAPTURE IS ARMED.
@@ -796,7 +808,9 @@ export function ControlsSection({ bindings, onChange, onEditTouchControls, onTut
   /** a bind panel: the keyboard and the gamepad side by side, one column each (stacked on a
    *  phone, where `.ds-binds` drops to one track) */
   const bindPanel = (p: BindPanel) => {
-    const msg = live?.panel === p.id ? live.text : null;
+    const said = live?.panel === p.id ? live.text : null;
+    // a phone has no Esc key to offer
+    const msg = (padOnly && said?.replace(/, or Esc(?=\.)| Esc cancels\./, '')) || said;
     return (
     <section className="ds-panel" key={`${p.id}-${game ?? 'all'}`}>
       <div className="ds-panel-h">
@@ -810,22 +824,24 @@ export function ControlsSection({ bindings, onChange, onEditTouchControls, onTut
       </div>
       <div className="ds-panel-body">
         <div className="ds-binds">
-          <div className="ds-bind-col">
-            <h3>Keyboard</h3>
-            {p.keys.map(keyRow)}
-            {p.id === 'match' && (
-              <div className="ds-bind-row">
-                <span className="ds-bind-label">Menu</span>
-                <span className="ds-keys">
-                  <span className="ds-key fixed">ESC</span>
-                </span>
-              </div>
-            )}
-          </div>
+          {!padOnly && (
+            <div className="ds-bind-col">
+              <h3>Keyboard</h3>
+              {p.keys.map(keyRow)}
+              {p.id === 'match' && (
+                <div className="ds-bind-row">
+                  <span className="ds-bind-label">Menu</span>
+                  <span className="ds-keys">
+                    <span className="ds-key fixed">ESC</span>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
           {/* the 3D view card is keyboard-only: a camera key has no pad action (`VIEW_ACTIONS`) */}
           {p.id !== 'view' && (
             <div className="ds-bind-col">
-              <h3>Gamepad</h3>
+              {!padOnly && <h3>Gamepad</h3>}
               {/* HOW A PAD DRIVES, at the head of its column, level with the drive keys: the stick
                   role and the two settings that shape it are the pad's half of this panel, and they
                   left the right-hand column two-thirds empty while they lived a panel further down. */}
@@ -1005,7 +1021,7 @@ export function ControlsSection({ bindings, onChange, onEditTouchControls, onTut
   /** a scope's bind panels with the Hold or toggle card after the last mechanism card */
   const bindPanels = (list: BindPanel[]) => {
     const at = list.reduce((i, p, j) => (p.id === 'mechanisms' || p.id === 'season' ? j + 1 : i), list.length);
-    const nodes = list.map(bindPanel);
+    const nodes = list.map((p) => (padOnly && p.id !== 'driving' && p.pads.length === 0 ? null : bindPanel(p)));
     return [...nodes.slice(0, at), modePanel, ...nodes.slice(at)];
   };
 
@@ -1017,13 +1033,33 @@ export function ControlsSection({ bindings, onChange, onEditTouchControls, onTut
      only way back in for a player who skipped the Modes page's first-run card. */
   const startPanel = (
     <section className="ds-panel">
-      <div className="ds-panel-body">
+      <div className={`ds-panel-body${coarse ? ' stack' : ''}`}>
         <div className="ds-ctl-row">
           <h2 className="ds-panel-title">Touch controls</h2>
           <button className="ds-btn small" onClick={onEditTouchControls}>
             Customize
           </button>
         </div>
+        {/* MATCH VIEW (owner, 2026-12: both views, chosen in settings, never a button in the match). It is
+            the Camera pick under Graphics, in the answers a touch screen needs, and it covers the
+            2D games as well */}
+        {coarse && (
+          <OptRow
+            label="Match view"
+            value={matchViewOf(camera, has3d)}
+            cols={has3d ? 'three' : 'two'}
+            onPick={setCameraPref}
+            options={matchViews(has3d)}
+          />
+        )}
+        {onSetup && (
+          <div className="ds-ctl-row">
+            <h2 className="ds-panel-title">First-time setup</h2>
+            <button className="ds-btn small" onClick={onSetup}>
+              Start
+            </button>
+          </div>
+        )}
         {onTutorial && (
           <div className="ds-ctl-row">
             <h2 className="ds-panel-title">{`${seasonFor(activeGame).name} tutorial`}</h2>
@@ -1080,7 +1116,7 @@ export function ControlsSection({ bindings, onChange, onEditTouchControls, onTut
             these were the only sliders in Configure drawn a different way. */}
         <section className="ds-panel">
           <div className="ds-panel-h">
-            <h2 className="ds-panel-title">Gamepad</h2>
+            <h2 className="ds-panel-title">{padOnly ? 'Triggers and combos' : 'Gamepad'}</h2>
           </div>
           <div className="ds-panel-body stack">
             <PadSlider
@@ -1108,8 +1144,7 @@ export function ControlsSection({ bindings, onChange, onEditTouchControls, onTut
             {/* the one rule a player cannot work out from the keycaps: how to make a combo, and
                 that it beats its own buttons at a price */}
             <p className="ds-hint">
-              Hold two or three buttons together while binding to make a combo. It wins over the
-              buttons it is made of, which then fire on their own only after the combo wait.
+              Hold two or three buttons while binding to make a combo. Each of them then waits for the combo wait before it fires on its own.
             </p>
             <ToggleRow
               label="Controller menu navigation"
@@ -1128,11 +1163,11 @@ export function ControlsSection({ bindings, onChange, onEditTouchControls, onTut
       {/* A PHONE LEADS WITH TOUCH (design review 18-15). The scope switch and the whole
           keyboard/gamepad grid are unusable without a keyboard or a pad, and they filled the
           page under the one panel a touch device can use — so on a coarse pointer they fold,
-          closed, behind one disclosure. A tablet with a pad paired opens it. */}
-      {coarse ? (
+          closed, behind one disclosure. A tablet with a pad paired has it open. */}
+      {coarse && !padOnly ? (
         <>
           {startPanel}
-          <details className="ds-fold ds-bind-fold">
+          <details className="ds-fold ds-bind-fold" open={padOn || undefined}>
             <summary>Keyboard &amp; gamepad bindings</summary>
             <div className="ds-fold-body">
               {scopeSwitch}
@@ -1143,12 +1178,12 @@ export function ControlsSection({ bindings, onChange, onEditTouchControls, onTut
       ) : (
         <>
           {scopeSwitch}
-          {game === null && startPanel}
+          {game === null && !padOnly && startPanel}
           {panels}
         </>
       )}
 
-      <div className="ds-actions">
+      <div className={`ds-actions${padOnly ? ' ph-pad-reset' : ''}`}>
         {game === null ? (
           <button
             className="ds-btn"

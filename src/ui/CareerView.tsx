@@ -8,7 +8,8 @@ import {
 } from '../net/api';
 import { periodLabel } from '../seasons';
 import { CareerPanel } from './CareerPanel';
-import { MatchHistory } from './MatchHistory';
+import { MatchHistory, TYPE_OPTS, type TypeFilter } from './MatchHistory';
+import { PhonePick } from './PhonePick';
 import { PeriodPicker } from './PeriodPicker';
 import type { GameId } from '../types';
 
@@ -38,6 +39,7 @@ export function CareerView({
   headerAction,
   nav = {},
   notFound,
+  phone = false,
 }: {
   loadStats: (season?: number) => Promise<UserStats>;
   fetchPage: (opts: MatchHistoryOpts) => Promise<MatchHistoryPage>;
@@ -50,6 +52,8 @@ export function CareerView({
   nav?: CareerNav;
   /** shown instead of the panels when `loadStats` 404s (unknown profile) */
   notFound?: ReactNode;
+  /** a phone's own page (owner, approved 2026-12-26): who and the four tiles at the left, recent matches at the right */
+  phone?: boolean;
 }) {
   const [seasons, setSeasons] = useState<SeasonInfo[]>([]);
   const [current, setCurrent] = useState<number | null>(null);
@@ -64,6 +68,8 @@ export function CareerView({
     setCurrent(null);
   }
 
+  /** a phone picks the history's type in its header (no result filter or page size there) */
+  const [type, setType] = useState<TypeFilter>('all');
   const [stats, setStats] = useState<UserStats | null>(null);
   const [status, setStatus] = useState<'loading' | 'ok' | 'error' | 'notfound'>('loading');
   const [error, setError] = useState('');
@@ -117,6 +123,45 @@ export function CareerView({
   const seasonLabel = info ? periodLabel(info) : 'Current period';
   const name = stats?.handle ?? nameFallback;
 
+  if (phone) {
+    if (status === 'notfound') return <>{notFound}</>;
+    return (
+      <div className="ph-over">
+        <div className="ph-over-who">
+          {head?.(stats)}
+          <CareerPanel stats={stats} status={status} error={error} name={name} archived={archived} phone />
+          {seasons.length > 1 && (
+            <PhonePick
+              label="Period"
+              value={String(viewing ?? '')}
+              options={seasons.map((s) => ({ value: String(s.season), label: periodLabel(s) }))}
+              onChange={(v) => setSeason(current != null && Number(v) === current ? null : Number(v))}
+            />
+          )}
+          {headerAction?.(stats)}
+        </div>
+        <MatchHistory
+          fetchPage={fetchPage}
+          season={season}
+          seasonLabel={info ? periodLabel(info) : 'this period'}
+          onWatch={nav.onWatch}
+          onOpenProfile={nav.onOpenProfile}
+          head={
+            <>
+              <h2 className="ds-panel-title">Matches</h2>
+              <span className="ds-head-spacer" />
+              <PhonePick label="Match type" value={type} options={TYPE_OPTS.map((o) => ({ value: o.id, label: o.label }))} onChange={(v) => setType(v as TypeFilter)} />
+            </>
+          }
+          type={type}
+          slim
+          phone
+          userId={stats?.userId}
+        />
+      </div>
+    );
+  }
+
   return (
     <>
       {head?.(stats)}
@@ -145,6 +190,7 @@ export function CareerView({
             seasonLabel={info ? periodLabel(info) : 'this period'}
             onWatch={nav.onWatch}
             onOpenProfile={nav.onOpenProfile}
+            userId={stats?.userId}
           />
         </>
       )}

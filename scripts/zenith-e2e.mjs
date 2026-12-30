@@ -66,8 +66,9 @@ page.on('console', (m) => {
 await page.goto('http://localhost:5173/biobuzz/modes', { waitUntil: 'networkidle' });
 const notNow = page.getByRole('button', { name: 'Not now' });
 if (await notNow.isVisible().catch(() => false)) await notNow.click();
-// the Autonomous panel is on Match setup (a card on the Modes page since the menu redesign)
-await page.getByRole('button', { name: /Match setup/ }).first().click();
+// the Autonomous panel is a tab of Play's Setup popup
+await page.getByRole('button', { name: 'Setup', exact: true }).click();
+await page.getByRole('tab', { name: 'Autonomous' }).click();
 const newBtn = page.getByRole('button', { name: /New in Zenith/ });
 await newBtn.scrollIntoViewIfNeeded();
 await page.screenshot({ path: join(out, '01-dsim-panel-empty.png') });
@@ -239,7 +240,7 @@ if (pedroPlayed) {
   const pre = page.locator('.pre-card');
   await pre.waitFor({ timeout: 30000 });
   const preText = (await pre.textContent()) ?? '';
-  check('the pre-match card names the Pedro auto', /AUTO\s*south-wall-run/.test(preText), preText.trim().slice(0, 160));
+  check('the pre-match card names the Pedro auto', /AUTO\s*south-wall-run/i.test(preText), preText.trim().slice(0, 160));
   await page.screenshot({ path: join(out, '10-dsim-pre-match.png') });
   await page.keyboard.press('Enter');
   const seen = new Set();

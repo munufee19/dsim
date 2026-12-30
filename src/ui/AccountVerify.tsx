@@ -6,6 +6,7 @@ import {
   type AuthFlowResult,
 } from '../lib/authFlows';
 import { AuthDisabled } from './AuthDisabled';
+import { PhoneSimple } from './PhonePage';
 import { ENTRY_TOKEN } from './entryToken';
 import { VerifyCodeForm } from './VerifyCodeForm';
 
@@ -28,13 +29,15 @@ import { VerifyCodeForm } from './VerifyCodeForm';
  * this, somebody who verified mid-session would keep being refused for up to an
  * hour by a claim that had already stopped being true.
  */
-export function AccountVerify({ onAccount }: { onAccount: () => void }) {
-  return (
+export function AccountVerify({ onAccount, phone = false }: { onAccount: () => void; phone?: boolean }) {
+  const body = (
     <>
       <h1 className="ds-h1">Verify your email</h1>
       {!authEnabled ? <AuthDisabled /> : <Verify onAccount={onAccount} />}
     </>
   );
+  // a phone opens this from an email, held either way: one plain column, with its own way back
+  return phone ? <PhoneSimple onBack={onAccount}>{body}</PhoneSimple> : body;
 }
 
 function Verify({ onAccount }: { onAccount: () => void }) {

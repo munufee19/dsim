@@ -1,4 +1,5 @@
 import type { DodgeVerdict } from '../dodge';
+import type { DecaySkip } from '../rankedDecay';
 import type { StandingTierKey } from '../standing';
 import type {
   Alliance,
@@ -19,6 +20,7 @@ import type { Replay, ReplayResult } from '../sim/replay';
 import { clamp } from '../math';
 import { flywheelSpinTarget } from '../sim/field';
 import { IMPORTS2_CAP, ROBOT_IMPORT_CAP } from './imported';
+import { SANDBOX_CAP } from './sandbox';
 import { IMPORT_VISUALS_CAP, type VisualKind, type VisualRefusal } from './importVisuals';
 
 /**
@@ -415,6 +417,15 @@ export function roomCapacity(config: RoomConfig): number {
   return ROOM_CAPACITY;
 }
 
+/** what a host may change about a seated bot; a key left out stays as it is. `startPose: null` goes back
+ *  to the named start position. */
+export interface BotPatch {
+  tier?: string;
+  startIndex?: number;
+  startPose?: StartPose | null;
+  preload?: number;
+}
+
 /** a driver in a room (server-authoritative — no presence/mesh bookkeeping) */
 export interface LobbyPlayer {
   clientId: string;
@@ -495,6 +506,9 @@ export interface LobbyPlayer {
    * an older server never sets it and an older client ignores it.
    */
   badges?: { id: string; n: number }[];
+  /** a BOT seat's preload when the host lowered it (`RobotSetup.preload`). Server-authored; absent = a
+   *  full load, and never set on a human's seat. */
+  preload?: number;
   /**
    * THIS SEAT IS A BOT, and the string is its TIER (plan §6).
    *
@@ -553,9 +567,9 @@ export interface MatchDriver {
    * optional: an older server sends neither and the roster row renders bare, which is
    * exactly what it drew before this existed.
    *
-   * NO `title` here, unlike `LobbyPlayer`. The results roster is a one-line broadcast row
+   * NO `title` here, unlike `LobbyPlayer`. The results screen's driver is a one-line broadcast row
    * whose name marquees rather than wraps, and a variable-width title chip takes its width
-   * from the name — see the note beside `.resx-roster-name` in styles.css. A field nothing
+   * from the name (`Seats` in Results.tsx). A field nothing
    * renders is a field that goes stale, so it is not on the wire.
    */
   supporter?: boolean;
@@ -573,6 +587,10 @@ export interface EloDelta {
   /** overall-board games AFTER this match — < PLACEMENT_GAMES ⇒ still in
    * placements, shown with a "?" on the results screen */
   games: number;
+  /** what the match did to this driver's ranked decay (`src/rankedDecay.ts`): points won back,
+   *  points still to win back, and why it did not count. Absent when they had none, and from a
+   *  server older than decay. */
+  decay?: { back: number; left: number; skip?: DecaySkip };
 }
 
 /** fields a client may change about itself while in the room */
@@ -601,7 +619,7 @@ export const ROOMS3_CAP = 'rooms3';
  * client is never stranded waiting for a `strategyStart` it can't render. Absent/old
  * clients send nothing ⇒ treated as no caps. Add new capability strings here as the
  * protocol grows. */
-export const CLIENT_CAPS: string[] = ['strategy', 'autoOnly', 'startpose', 'game', 'standing', 'recycle', 'bb3d', 'ready3d', 'viewready', 'seat', ROBOT_IMPORT_CAP, IMPORT_VISUALS_CAP, ROOMS3_CAP, 'autoHandover'];
+export const CLIENT_CAPS: string[] = ['strategy', 'autoOnly', 'startpose', 'game', 'standing', 'recycle', 'bb3d', 'ready3d', 'viewready', 'seat', ROBOT_IMPORT_CAP, IMPORT_VISUALS_CAP, ROOMS3_CAP, 'autoHandover', SANDBOX_CAP];
 
 /**
  * THE ONE CAPABILITY THAT IS A HARD GATE RATHER THAN A FEATURE FLAG.
@@ -798,6 +816,9 @@ export const SERVER_CAPS: string[] = [
    * the same remedy: the control is not offered until the server says it can honour it.
    */
   'bots',
+  /** `'botSetup'`: THIS DEPLOY UNDERSTANDS `botSetup` (a bot's start, preload and tier, changed where it
+   *  sits). An older server ignores the message, so the bot card's Setup button is not offered there. */
+  'botSetup',
   /**
    * `'ready3d'` — THIS DEPLOY HOLDS A 3D ROOM'S START UNTIL THE SEATS HAVE LOADED.
    *
@@ -857,6 +878,9 @@ export const SERVER_CAPS: string[] = [
    * `visualDrop` only to a server that says this; an older server ignores both.
    */
   IMPORTS2_CAP,
+  /** `'sandbox2'` — THIS DEPLOY ADMITS A SANDBOX ROBOT TO A CUSTOM ROOM (`src/net/sandbox.ts`). An older
+   *  server's `coerceSpec` drops `spec.sandbox`, so a client sends one only to a server that says this. */
+  SANDBOX_CAP,
 ];
 
 /** the formats a "play a friend" challenge can be issued in.Shared so the API's
@@ -991,6 +1015,8 @@ export type ClientMsg =
   /** HOST ONLY: remove the bot seat with this roster `clientId` (the synthetic id the server
    *  minted for it and put in the roster). */
   | { t: 'removeBot'; seat: string }
+  /** HOST ONLY: change the bot seat with this roster `clientId` (`BotPatch`). Gated on `'botSetup'`. */
+  | { t: 'botSetup'; seat: string; patch: BotPatch }
   /** HOST ONLY: change the room's settings (a partial; the server clamps it, and refuses one that
    *  would seat fewer than are already there). Gated on `SERVER_CAPS` `'rooms2'`. */
   | { t: 'roomSettings'; patch: RoomSettingsPatch }
@@ -1306,7 +1332,13 @@ export type ErrorCode =
    * client can act on it: reconnect on a NEW socket with its last standard robot. Never re-send
    * `join` on the refused socket. Older servers send no code (their sentence differs too).
    */
-  | 'imports_off';
+  | 'imports_off'
+  /**
+   * An `update` patch asked for a robot this room does not take (`ROBOT_REFUSED_CODE`). The seat is
+   * untouched and keeps the robot it had; nothing about the room or its match ended. Older servers
+   * send the sentence alone, so a client asks `isRobotRefusal`, never the code by itself.
+   */
+  | 'robot_refused';
 
 export type ServerMsg =
   /**

@@ -1,4 +1,4 @@
-<!-- governs: server/db/**, server/ranked.ts, server/ratingRecalc.ts, server/matchmaking.ts, server/persist.ts, server/standing.ts, src/lib/**, src/standing.ts, src/awards.ts, src/badges.ts, src/rewards.ts, src/dodge.ts, src/report.ts, src/notices.ts, server/notices.ts, src/playtime.ts, src/eventToasts.ts, src/wrapped.ts, server/communityEvents.ts, server/usernameAdopt.ts, server/usernameRules.ts, src/ui/Leaderboard.tsx, src/ui/Admin.tsx -->
+<!-- governs: server/db/**, server/ranked.ts, server/ratingRecalc.ts, server/matchmaking.ts, server/persist.ts, server/standing.ts, server/watch.ts, src/lib/**, src/standing.ts, src/awards.ts, src/badges.ts, src/rewards.ts, src/dodge.ts, src/rankedDecay.ts, src/report.ts, src/notices.ts, server/notices.ts, src/playtime.ts, src/eventToasts.ts, src/wrapped.ts, server/communityEvents.ts, server/usernameAdopt.ts, server/usernameRules.ts, src/ui/Leaderboard.tsx, src/ui/Admin.tsx -->
 # Accounts, ranked, leaderboards, records, staff roles
 
 Glicko-2, per-game boards and periods, the badge rules, challenges and the party token, and the background ranked queue.
@@ -192,6 +192,29 @@ canonicalizes `pathname + search` on mount, so anything put there is stripped.
   fail-open and never sets `budget`. Match-end writes (`scrubName`, `scrubSpecNames`) stay fail-open on
   purpose: nobody is there to tell. **Any new public, unthrottled route that moderates a name must pass
   `probe: true`; any new route that stores a name must refuse on `r.budget`.**
+- ⚠️ **EVERY NAME IS CHECKED WHEN IT IS WRITTEN, INCLUDING THE FIRST ONE** (2026-12-24). `ensureProfile`
+  stored the sign-up token's name (or the EMAIL when it had none) with no check, so a slur typed as the
+  account name went public. It goes through `firstHandle` now, which fails CLOSED to "Player": an address,
+  a refused name, or one nobody could check. The hosted model's own `flagged` also misses one-word
+  spellings, so a hate score of 0.25 refuses too (`HATE_REFUSE`, measured over every live name).
+- **THE LIST REACHES OLD NAMES ONLY THROUGH THE SWEEP** (`server/db/nameSweep.ts`,
+  `POST /api/admin/name-sweep`, admin or `ADMIN_SECRET`): a dry run lists the stored display names,
+  usernames and record robot / team names the list refuses; `apply=1` renames, clears and rewrites them,
+  audited. Local list only, and never automatic: a person reads the dry run first. Run it after every
+  change to `MODERATION_BLOCKLIST`. Stored replays are cleaned as they are read (`cleanStoredSpec`).
+- ⚠️ **A `-word` ENTRY IS AN EXCEPTION** (a given name containing a starred word). A server older than
+  2026-12-24 reads it as a word to BLOCK: deploy the code first, then set the list.
+- **THE CLOUD WATCH** (`server/watch.ts`, `/api/watch/*`, 2026-12-24). An unattended hourly cloud job reads
+  new names, misscore claims and player reports and rules on them through `scripts/watch.ts`. It reads text
+  players typed, so ITS LIMITS ARE SERVER CODE, never prompt text: its own key (`WATCH_TOKEN`; unset = the
+  routes 404, the off switch), a closed set of actions taking ids and numbers only (no route accepts free
+  text, so nothing a player wrote can reach another player), a cap per action per 24 h counted from
+  `admin_audit` under a lock with the row written BEFORE the action, never staff, no smite, no rating refund,
+  a total moved by at most 60 and once per match, and an uphold only on two reporters with accounts older
+  than a week. Everything it does is audited as `watch`; what it leaves for a person is a `watch.flag` row.
+  `WATCH_SUMMARY_TOKEN` opens `/api/watch/summary` alone, which holds ids, closed codes and numbers and NO
+  player-written text, because its reader can send email. **Never add a name or a claim to that answer.**
+  `npm run dbtest` ("watch:") drives it as a job that believed a hostile claim.
 - **The Ko-fi webhook token is compared as two sha256 digests with `timingSafeEqual`**
   (`server/api.ts`), so the compare takes the same time wherever the strings differ; a non-string token
   is a 401.
@@ -382,8 +405,8 @@ only bare. `getProfile` projects `equipped_badges` (the profile row the room joi
 reads), so `LobbyPlayer.badges` is server-authored beside `supporter`/`role` — a badge is a claim
 to have won something. `sanitizePlayer` is an allowlist and `PlayerPatch` is a `Pick`, neither of
 which names it, so a client cannot put it on the wire. `MatchDriver` carries `supporter`/`role`
-for the results roster but deliberately **not** the badges: that row is one line with a
-marqueeing name — see the note beside `.resx-roster-name` in `src/ui/styles.css`.
+for the results screen but deliberately **not** the badges: a driver there is one line with a
+marqueeing name (`Seats` in `src/ui/Results.tsx`).
 Two surfaces print no badge because they print no person: `DiscordLobbyList` (room codes and
 seat counts) and `ChallengePicker` (a `@username` in its own dialog title, reached from a
 friends row that already carries both).
@@ -615,6 +638,13 @@ build without it keeps the stored `imported.tune` when the robot is otherwise th
 gets the stored `zeroPower` back on the active robot, the last standard robot and each saved
 robot (paired by position) that came back as the stored one minus the field
 (`keepZeroPowerFromOlderClient`); `carriesNew` lists it too, so a build with no caps at all keeps it.
+A fourth, `sandbox` (2026-12-25), keeps a sandbox robot the same way (`keepSandboxFromOlderClient`),
+compared without its mass, which an older build puts back inside the standard floor. The same rule undoes
+the two other things that build does to a robot: it drops an intake's `rampEdge`, and it bolts the kit's
+wheel (`BB_FIXED_FLY_DEFAULT`) onto a BIOBUZZ fixed launcher that has none.
+A fifth, `sandbox2` (2026-12-26), is for the build that had sandbox robots and the narrow ranges
+(`keepSandboxRangesFromOlderClient`): it saves each wide number back inside its own, so a robot that came back as the
+stored one put through those old ranges (`sameButClamped`) is the stored one, and any other number is the player's change.
 ⚠️ **PRODUCTION'S BUILD SAVES TO THE SAME ROW** (2026-11-18). Production's `main` sends no caps, and
 its `coerceSettings` drops everything newer than it: `runLength`, `communityToasts`, `pace`,
 `paceReplays`, `audio.volume.penalty`, `bindings.modes`, `pad.turnCurve`, `pad.sticks`, the binds of
@@ -959,13 +989,49 @@ to decide on.
   Chain Reaction 5, BIOBUZZ 5) so a past board names who its awards named. `/api/elo` returns
   the board's `minGames`. `PLACEMENT_GAMES` (5) is now the MATCHMAKER's trust threshold only.
 
+**RANKED DECAY (0066, `src/rankedDecay.ts`).** BIOBUZZ 1v1 on 2026-12-26 had a #1 who had not
+played for 47 days and a #4 gone for 80. The board now shows `skill rating − decay`:
+- **The rule.** A counting match banks 7 days without decay, up to 21. After that the board rating
+  loses 1% a day of what it has above 1200, never more than 250. A counting match wins back 50,
+  win or lose, so the worst case is 5 matches.
+- ⚠️ **`elo_ratings.rating` IS STILL THE SKILL RATING and decay never writes it.** The matchmaker,
+  the intro card, the results screen's before → after, behaviour charges, refunds and
+  `ratingRecalc.ts` read the raw row, so a returning player is matched at their real strength and
+  the recalculation still reproduces every match. **Anything that RANKS players or prints a board
+  rating must subtract decay**: go through `eloLeaderboard` / `eloUserStanding` / `getUserStats`,
+  or use `decaySql`. A query that sorts by `rating` by itself disagrees with the board.
+- **Which is which.** BOARD rating: the leaderboard, your place on it, career and profile, My records,
+  the friend cards, the ranked screen, the podium awards (`runRewardJob`), the new-No.1 toast
+  (`announceRankedTop`, whose "before" map is board ratings too). SKILL rating: the intro card, the
+  results screen and its toast, match history, wrapped, notices, the admin rating histogram.
+- **What counts.** A ranked match, once per opponent every 14 days OF THE SAME ACT (`lastDecayMatch`):
+  the bank is per act, so a new act's first match always counts, whoever it is against. A closed party
+  (`isClosedParty`) never counts; that is a retired format (`rated1v1`), so no screen mentions it. A
+  match lost by leaving counts like any loss: it costs rating and standing already.
+  `matches.decay_counts` stores the answer: one per match, since both sides of a 1v1 met the same opponent.
+- **Lazy, no job.** `decay_points`, `protected_until` and `decay_at` on the row are brought up to
+  date when it is read. The sum exists twice, `decayTo` in TypeScript and `decaySql` in repo.ts,
+  because the board sorts in the database; `npm run dbtest` holds them together, halves included
+  (`floor(x + 0.5)`: SQL `round` takes a half to the even number, `Math.round` takes it up).
+- **It stops when the board does.** `boardEnd` evaluates a closed act or archived season as of the
+  day it ended, so a podium cannot change afterwards. A NULL `decay_at` never decays: every act
+  closed before 0066, and every board not in `DECAY_BOARDS`.
+- **BIOBUZZ 1v1 only.** DECODE 1v1 had 15 matches in 30 days and 2v2 is thinner; there a weekly
+  match is not something a player can choose to do. Adding a board needs a backfill like 0066's.
+- **The numbers** were chosen on Act 2's 2,336 public 1v1 matches with `scripts/decay-preview.ts`
+  (reads the public endpoints; `--history` replays the board day by day). Of the player-days with 4+
+  matches in the last 30 and a rating over 1200, these numbers took 10 or more points on 4.7%
+  (the author's figure; a check over the top 30 on 2026-12-28 gave 5.9%).
+  A 14-day bank did on 11.0%, 2% a day on 8.9%, and both together on 18.4%.
+Tests: `npm test` ("decay:") and `npm run dbtest` ("decay:", through the real write and boards).
+
 
 ---
 
 
 ## DSIM Wrapped (2026-12)
 
-`GET /api/user/wrapped?tz=<IANA>&year=2026` (Bearer JWT; any other year is a 404). Shape and rules: `src/wrapped.ts`; reads: `server/db/wrapped.ts`. **No migration, no new tracking.** A UTC calendar year on `created_at`. Matches are `records` rows on either side of a duo (full AND auto-only) plus `match_participants`; `best` is `run_length = 'full'` only, and its rank comes from `recordRank` only when the run sits in the live season and the board's era (`boardPhysics`). An account without a `username` is never named as rival, partner or opponent.
+`GET /api/user/wrapped?tz=<IANA>&year=2026` (Bearer JWT; any other year, or any call after `WRAPPED_CLOSES`, is a 404). Shape and rules: `src/wrapped.ts`; reads: `server/db/wrapped.ts`. **No migration, no new tracking.** A UTC calendar year on `created_at`. Matches are `records` rows on either side of a duo (full AND auto-only) plus `match_participants`; `best` is `run_length = 'full'` only, and its rank comes from `recordRank` only when the run sits in the live season and the board's era (`boardPhysics`). An account without a `username` is never named as rival, partner or opponent.
 - **Caches**: the population read (match-count distribution for "top X%", `play_counts`, `user_activity` hours) is one in-flight promise for 1 h, dropped on failure; each account's answer is 10 min per user and zone, at most 2000 entries.
 - `tz` goes through `coerceWrappedTz` (shape + `Intl`), else 'UTC', and reaches SQL only as a bound parameter.
 - Caveat: playtime is `user_activity`, a lifetime counter that began 2026-08-09 (`PLAYTIME_SINCE`); offline practice runs were first kept 2026-09-05. Covered in `npm run dbtest` ("wrapped:").

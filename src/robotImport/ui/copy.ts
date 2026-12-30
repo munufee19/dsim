@@ -7,6 +7,7 @@
  * library's `LibraryResult.message`) are written to the same rules in their own files and shown as
  * they come; this file is what the UI adds around them.
  */
+import { TUNE_COPY } from './tuneCopy';
 import type { LengthUnit, MotionPart, MotionRole, UpAxis } from '../types';
 import { ZERO_POWER_LABEL } from '../../ui/labelData';
 
@@ -105,6 +106,8 @@ export const COPY = {
     keepFloating: 'keep the floating parts',
     leaveOut: (n: PartCount) => `leave ${nParts(n)} out of the footprint`,
     includeAll: 'include all parts in the footprint',
+    color: (n: PartCount) => `color ${nParts(n)}`,
+    resetColors: 'put back the file colors',
   },
 
   // ---- Model ----
@@ -194,11 +197,12 @@ export const COPY = {
   left: 'Left',
   useDetected: 'Use detected wheels',
   parts: 'Parts',
-  partsState: (selected: PartCount, deleted: PartCount, apart: PartCount = 0) => {
+  partsState: (selected: PartCount, deleted: PartCount, apart: PartCount = 0, colored: PartCount = 0) => {
     const said = [
       [selected, 'selected'],
       [deleted, 'deleted'],
       [apart, 'left out'],
+      [colored, 'recolored'],
     ]
       .filter(([n]) => n !== 0)
       .map(([n, what]) => `${n ?? 'some'} ${what}`)
@@ -230,6 +234,18 @@ export const COPY = {
   deleteParts: 'Select parts',
   deleteDone: 'Done',
   deleteSelected: 'Delete selected',
+  color: 'Color',
+  colorsReset: 'File colors',
+  colorTitle: (n: PartCount) => `Color ${nParts(n)}`,
+  colorWheel: 'Hue and saturation',
+  colorWheelValue: (h: number, s: number) => `Hue ${h} degrees, saturation ${s}%`,
+  colorBrightness: 'Brightness',
+  colorHex: 'Hex',
+  colorWas: 'Now',
+  colorNew: 'New',
+  colorApply: 'Apply',
+  colorReset: 'Use file color',
+  colorsFull: (max: number) => `A robot takes ${max} added colors. Use one of them, or put some parts back to their file color.`,
   leaveOut: 'Leave out of footprint',
   includeAll: 'Include all',
   deleteHint:
@@ -255,6 +271,8 @@ export const COPY = {
   shareTooBig: (name: string) => `Couldn’t open ${name}. It is larger than any robot file DSIM saves. Export it again from DSIM.`,
   /** an error shown over a model that is still loaded (a failed Replace, a refused file): the model stays usable */
   dismiss: 'Dismiss',
+  /** a Detail change that failed: the model on screen, and its Detail, stay */
+  detailFailed: (full: boolean) => `Couldn’t read the file at ${full ? 'Full' : 'Light'} detail. Try again.`,
   /** the model never measured (a restored draft, or a setting the measurement cannot take) */
   /** a NEW file whose first measurement threw: the file read fine, so exporting it again cannot help */
   readMeasureFailed: (name: string, full: boolean) =>
@@ -279,28 +297,9 @@ export const COPY = {
 
   /** the status line over an EDIT whose unsaved changes came back from this device, until the next edit */
   draftRestored: 'Restored your unsaved changes.',
-  /** the status line once a Detail re-read's moving parts are in (`rereadNote`), until the next edit or read */
-  rereadNote: {
-    refound: 'Moving parts were found again at this detail. Check them under Moving parts.',
-    rows: 'The moving parts you changed or removed don’t carry to another detail, so they were found again. Check them under Moving parts.',
-    parts: 'Deleted and left-out parts don’t carry to another detail. Delete or leave them out again on the Model step.',
-    failed: 'Couldn’t find the moving parts at this detail. Use Find moving parts under Moving parts, or add them yourself.',
-  },
-  /** asked before a Detail change that would lose what the player made by hand (`rereadLoses`) */
-  detailLoseTitle: 'Change the detail?',
-  detailLoseBody: (loses: { rows: number; removedRows: number; parts: number; kept: number; still?: number; shown?: { parts: PartCount; kept: PartCount; still?: PartCount } }) => {
-    const l = { ...loses, ...(loses.shown ?? {}) };
-    const n = (k: number, one: string, many: string): string => (k === 1 ? `1 ${one}` : `${k} ${many}`);
-    const what = [
-      l.rows ? `your changes to ${n(l.rows, 'moving part', 'moving parts')}` : '',
-      l.removedRows ? `${n(l.removedRows, 'moving part', 'moving parts')} you removed, which may be found again` : '',
-      l.parts !== 0 ? `${nParts(l.parts)} you deleted or left out of the footprint` : '',
-      l.still !== 0 && l.still !== undefined ? `${nParts(l.still)} you set not moving` : '',
-      l.kept !== 0 ? `${nParts(l.kept)} you kept when the editor offered to delete ${l.kept === 1 ? 'it' : 'them'}, which will be offered again` : '',
-    ].filter(Boolean);
-    return `The file is read again at the new detail and its parts are numbered again. These don’t carry over, and Undo can’t bring them back: ${what.join('; ')}.`;
-  },
-  detailLoseConfirm: 'Change detail',
+  /** the Moving parts step's line after a Detail change, the parts it could not carry (`lostParts`), until the next
+   *  edit or read */
+  detailLost: (n: number) => (n === 1 ? '1 part is not in this detail level.' : `${n.toLocaleString('en-US')} parts are not in this detail level.`),
   /** why Save, Export and Test drive wait after a Detail change or a new file (`leaveGate`) */
   waitMoving: 'Wait for the moving parts to be found.',
 
@@ -313,7 +312,13 @@ export const COPY = {
   ] as const,
   cameraAria: 'Preview camera',
   collision: 'Collision shape',
+  boxSelect: 'Box select',
   previewEmpty: 'Your robot shows here, on a field tile beside the 18 in cube.',
+  /** how a box takes parts and how the view turns meanwhile (`touch`: no right button, no Ctrl) */
+  boxLegend: (touch: boolean) =>
+    touch
+      ? 'Drag right to take the parts inside a box, left to take all it touches. Two fingers turn the view.'
+      : 'Drag right to take the parts inside a box, left to take all it touches. Hold Ctrl to take parts out. The right button turns the view.',
   legend: {
     model: 'Arrow: the front. Blue line: the footprint. Green discs: the wheels.',
     drive: 'Arrow: the front. Green discs: the wheels.',
@@ -452,6 +457,7 @@ export const COPY = {
   motionDeployBy: 'Deploys by',
   motionFind: 'Find moving parts',
   motionFinding: 'Looking for moving parts…',
+  motionFindFailed: 'Moving parts were not found.',
   /** the hint while a row's axle, bearing, rail or pin is picked (`axleKind`) */
   motionAxleHint: { axle: 'Click its axle.', pivot: 'Click its bearing.', joint: 'Click its axle or rail.', hinge: 'Click its hinge pin.' } as const,
   motionAxleLabel: { axle: 'Axle', pivot: 'Pivot' } as const,
@@ -507,23 +513,12 @@ export const COPY = {
   motionRampIntake: 'Intake: Deployable ramp',
   tuneDrive: 'Practice tuning',
   tuneMech: 'Mechanism tuning',
-  tuneHint: 'Set these to match your real robot. They play in solo practice, Free Drive and the test drive; online rooms use the calculated numbers.',
-  tuneCalculated: 'Calculated',
-  tuneReset: 'Reset',
-  tuneResetAria: (label: string) => `Reset ${label.toLowerCase()} to the calculated number`,
-  tuneResetAll: 'Reset all to calculated',
-  tune: {
-    topSpeed: { label: 'Top speed', unit: 'in/s' },
-    accel: { label: 'Acceleration', unit: 'in/s²' },
-    turnRate: { label: 'Turn rate', unit: '°/s' },
-    aimTurn: { label: 'Aim turn rate', unit: '°/s' },
-    shotInterval: { label: 'Time between shots', unit: 's' },
-    spinUp: { label: 'Flywheel spin-up', unit: 'rpm/s' },
-    intakeTime: { label: 'Intake time', unit: '×' },
-    reload: { label: 'Reload', unit: 's' },
-    turretSlew: { label: 'Turret speed', unit: '°/s' },
-    rampDeployS: { label: 'Ramp swing', unit: 's' },
-  },
+  tuneHint: TUNE_COPY.hint,
+  tuneCalculated: TUNE_COPY.calculated,
+  tuneReset: TUNE_COPY.reset,
+  tuneResetAria: TUNE_COPY.resetAria,
+  tuneResetAll: TUNE_COPY.resetAll,
+  tune: TUNE_COPY.fields,
 
   // ---- Review ----
   allPass: 'All checks pass',

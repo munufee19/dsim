@@ -99,7 +99,7 @@ function makePlayer(label, partition) {
   p.go = async (route) => { await win.loadURL(BASE + route); await sleep(500); };
   p.fresh = async (prefs = {}) => {
     await win.loadURL(BASE + '/');
-    await p.js(`localStorage.clear(); localStorage.setItem('decodesim.theme', 'dark'); localStorage.setItem('decodesim.view.v2', '2d');
+    await p.js(`localStorage.clear(); localStorage.setItem('decodesim.winter', 'off'); localStorage.setItem('decodesim.phoneSetup.v1', 'done'); localStorage.setItem('decodesim.theme', 'dark'); localStorage.setItem('decodesim.view.v2', '2d');
       localStorage.setItem('decodesim.graphics', JSON.stringify({ preset: 'low', tier: 'low' }));
       ${Object.entries(prefs).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('')}
       new Promise((r) => { const q = indexedDB.deleteDatabase('decodesim.robots'); q.onsuccess = q.onerror = q.onblocked = () => r(1); })`);
@@ -719,7 +719,7 @@ app.whenReady().then(async () => {
     await A.shot('report-imported');
     const tSend = Date.now();
     check('A picks the look reason', (await A.click('.ds-report .ds-opts.two button', LOOK)) === 'ok');
-    check('A submits', (await A.click('.ds-report button', 'SUBMIT REPORT')) === 'ok');
+    check('A submits', (await A.click('.ds-report button', 'Submit report')) === 'ok');
     await sleep(2500);
     const sent = A.sent('report', tSend);
     note(`A's report frames: ${JSON.stringify(sent.map((f) => ({ reason: f.reason, robotId: f.robotId })))}; answered: ${JSON.stringify(A.got('reported', tSend).map((f) => f.ok))}`);

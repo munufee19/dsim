@@ -65,6 +65,13 @@
  *   tiles      — THE FIELD MAT'S GEOMETRY (`renderTiles-*.js`, 2026-12-14): the BIOBUZZ soft tiles'
  *                measured outlines, tones and joint weights, shared by the 3D floor and the card page's
  *                poster mat, so Rollup splits it out of both. Pure numbers, no three.js.
+ *   reveal     — THE RESULTS SCREEN (`Results-*.js`, 2026-12-26) with the show it opens on: layout, motion, skip and
+ *                sound, and its two report forms. `resultsLoader.ts` asks for it once a match is on the screen.
+ *   winterpage — THE WINTER DECOR ON THE SITE (`Winter-*.js`, 2026-12-26): the scene's markup and the first-visit card.
+ *                `winterKit.ts` fetches it in December and January, unless the player turned the decor off.
+ *   credits    — THE CONTRIBUTORS PAGE (`Contributors-*.js`, 2026-12-26) and the arena table it credits from
+ *                (`environments-*.js`), which the 3D scene shares. Both were in `main`.
+ *   replay     — THE REPLAY VIEWER (`ReplayView-*.js`, 2026-12-26), its phone pages and its video export.
  *   wrapped    — DSIM WRAPPED (`Wrapped-*.js`), the year-in-review page a player opens once or twice
  *                a year. Lazy for the reason `admin` is, matched by FILENAME before the content scans.
  *   score      — THE CARD PAGE'S MUSIC (`score-*.js`, 2026-12-14): eleven synthesized cues, fetched by
@@ -81,12 +88,33 @@
  *                `renderScene.ts`'s `import('./renderModelVenue')` when a modeled venue is picked
  *                from High up. Matched by FILENAME. The venue files themselves are static files
  *                under `public/venues/`, not chunks.
- *   bay        — BIOBUZZ 3D's BAY (`renderBay-*.js`, 2026-10-11): the hardware under a robot's deck on
- *                High (drive motors, hubs, battery, leads) and the layout and lead router that place
- *                it, reached only through `renderRobots.ts`'s `import('./renderBay')` the first time a
- *                High robot is built. It imports three.js from the scene chunk rather than carrying
- *                it, so it has no `scene` marker and would otherwise land in `other`. Matched by
- *                FILENAME.
+ *   kit        — BIOBUZZ 3D's HIGH KIT (`renderKit-*.js`, 2026-12-26; `bay` before it): the shapes and the
+ *                intake hardware only a High robot draws, reached only through `renderRobots.ts`'s
+ *                `import('./renderKit')` the first time a High robot is built. It imports three.js from
+ *                the scene chunk rather than carrying it, so it has no `scene` marker and would
+ *                otherwise land in `other`. Matched by FILENAME.
+ *   imported   — AN IMPORTED ROBOT IN THE 3D SCENE (`renderImportedRobot-*.js`, 2026-12-25): its mesh, its
+ *                placeholder and its moving parts, reached only through `renderLate.ts`'s `import()`
+ *                the first time a scene meets an import. With it, the two small files it shares with the
+ *                importer: `turretFace-*.js` (a turret's facing guess) and `finish-*.js` (a stored colour's
+ *                finish). Matched by FILENAME.
+ *   preview    — THE GARAGE'S TURNTABLE (`renderPreview-*.js`, 2026-12-25), reached only through
+ *                `renderScene.ts`'s `loadRobotPreview`. Matched by FILENAME.
+ *   shotheads  — THE SANDBOX'S SHOOTER HEADS (`renderShotHeads-*.js`, 2026-12-25): what a flat, a topspin or
+ *                a deflector head adds to the standard one, at either detail, reached only through
+ *                `renderLate.ts`'s `import()` for a robot with such a head. Matched by FILENAME.
+ *   extras     — WHAT ONLY SOME SETTINGS OR ROBOTS DRAW, each a small lazy chunk of the 3D scene
+ *                (2026-12-25): the painted domes and the HDRI fetch (`renderEnvMaps-*.js`) with three's room
+ *                (`RoomEnvironment-*.js`, shared with the importer), the perforated balls
+ *                (`renderElementsGlb-*.js`), the shot path (`renderReticle-*.js`), the GPU timer
+ *                (`renderGpuTimer-*.js`), the corner minimap (`renderMinimap-*.js`) and the decals' painter
+ *                (`renderDecal-*.js`). Low fetches none of them but the last. Matched by FILENAME.
+ *   winter     — THE WINTER DECOR (2026-12-26): what stands round the 3D field (`renderWinter-*.js`) and the
+ *                dressing on a 2D board's backdrop (`winterBackdrop-*.js`), each fetched only while the
+ *                decor shows: December and January, unless the player turned it off. By FILENAME.
+ *   hdri       — three's HDRLoader (`HDRLoader-*.js`, 2026-12-25), reached only through
+ *                `renderEnvMaps.ts`'s `import()` the first time the HDRI environment is picked.
+ *                Matched by FILENAME.
  *   importer   — THE ROBOT IMPORTER ENGINE (`docs/robot-import-plan.md` §4, `docs/area/robot-import.md`):
  *                `importerEngine-*.js`, the lazy three.js zone `src/robotImport/engine/` behind
  *                `engineLoader.ts`'s one dynamic import — the loaders (glTF, STL, OBJ+MTL, 3MF with
@@ -121,6 +149,7 @@
  *                first time a look is uploaded or received. The room and the LAN host worker import
  *                the same file statically (their bundles carry it), so only the client's copy is lazy.
  *                Matched by FILENAME.
+ *   setup      — first-time setup (`FirstSetup-*.js`), once per device.
  *   other      — everything else. In practice this is empty: `@dimforge/rapier2d-compat` is a
  *                STATIC import (`src/sim/physicsEngine.ts`), so the 2D physics engine lives
  *                inside `main` already and always has (that is existing, unchanged behavior,
@@ -225,6 +254,14 @@ function routeFor(file, buf) {
   // `src/ui/wrapped/Wrapped.tsx` (the cards, the figures, the share-image drawer and the two sample
   // years), and Vite names the chunk after it. Main carries the route, `wrappedOpen` and two buttons.
   if (/^Wrapped-[^/]*\.js$/.test(base)) return 'wrapped';
+  // the results screen (`src/ui/Results.tsx`), fetched while the match is played
+  if (/^Results-[^/]*\.js$/.test(base)) return 'reveal';
+  // the winter decor (`src/ui/Winter.tsx`)
+  if (/^Winter-[^/]*\.js$/.test(base)) return 'winterpage';
+  // the contributors page, and the arena table it shares with the 3D scene
+  if (/^(Contributors|environments)-[^/]*\.js$/.test(base)) return 'credits';
+  // the replay viewer (`src/ui/ReplayView.tsx`), by FILENAME like the console
+  if (/^ReplayView-[^/]*\.js$/.test(base)) return 'replay';
   // the card page's music, split from it (`src/ui/wrapped/score.ts`), by FILENAME
   if (/^score-[^/]*\.js$/.test(base)) return 'score';
   // The field mat's tile geometry, by FILENAME: `renderTiles.ts` is imported by the 3D floor and by
@@ -239,8 +276,18 @@ function routeFor(file, buf) {
   // names it after `renderSurfaces.ts`, its `renderSurface*.ts` helpers are merged into it (only
   // it imports them), and it imports three.js from `renderScene-*.js` rather than containing it.
   if (/^renderSurfaces-[^/]*\.js$/.test(base)) return 'surfaces';
-  // The bay under a High robot's deck, by FILENAME for the same reason (see the route table)
-  if (/^renderBay-[^/]*\.js$/.test(base)) return 'bay';
+  // A High robot's kit, by FILENAME for the same reason (see the route table)
+  if (/^renderKit-[^/]*\.js$/.test(base)) return 'kit';
+  // What only some settings or robots draw, and the sandbox's heads, by FILENAME for the same reason (route table)
+  if (/^(renderEnvMaps|RoomEnvironment|renderElementsGlb|renderReticle|renderGpuTimer|renderMinimap|renderDecal)-[^/]*\.js$/.test(base)) return 'extras';
+  if (/^renderShotHeads-[^/]*\.js$/.test(base)) return 'shotheads';
+  if (/^(renderWinter|winterBackdrop)-[^/]*\.js$/.test(base)) return 'winter';
+  // An imported robot, with the two small files it shares with the importer, and the garage's turntable,
+  // by FILENAME for the same reason (see the route table)
+  if (/^(renderImportedRobot|turretFace|finish)-[^/]*\.js$/.test(base)) return 'imported';
+  if (/^renderPreview-[^/]*\.js$/.test(base)) return 'preview';
+  // three's .hdr parser, by FILENAME for the same reason (see the route table)
+  if (/^HDRLoader-[^/]*\.js$/.test(base)) return 'hdri';
   // The WebXR driver station, by FILENAME for the same reason (see the route table)
   if (/^renderXR-[^/]*\.js$/.test(base)) return 'xr';
   // The modeled venue loader and the Basis transcoder KTX2Loader fetches, by FILENAME (route table)
@@ -258,7 +305,7 @@ function routeFor(file, buf) {
   // `prepare` and the editor (2026-12-16)
   // `motorNames-*.js` is the drive motor's name table (`src/robotImport/motorNames.ts`); since the hood's
   // solid table (2026-12-19) Vite splits it out of `solids-*.js` into a chunk of its own, fetched with them
-  if (/^(importerEngine|engineLoader|geometry|fflate\.module|motion|renderSpinLines|solids|motorNames)-[^/]*\.js$/.test(base)) return 'importer';
+  if (/^(importerEngine|engineLoader|geometry|fflate\.module|motion|renderSpinLines|solids|motorNames|boxPick)-[^/]*\.js$/.test(base)) return 'importer';
   // the placement handles and their move gizmo, fetched when the Mechanisms step first shows them
   if (/^gizmo-[^/]*\.js$/.test(base)) return 'gizmo';
   // `occtWorker-*.js` is the occt instance the STEP worker spawns (one per piece reader): Vite
@@ -282,6 +329,8 @@ function routeFor(file, buf) {
   // seam (`src/render/importedAssets.ts`) reaches it with a dynamic `import()` the first time an
   // imported robot is drawn, so it is its own small chunk rather than a cost in `main`.
   if (/^library-[^/]*\.js$/.test(base)) return 'library';
+  // FIRST-TIME SETUP (`src/ui/FirstSetup.tsx`), by FILENAME
+  if (/^FirstSetup-[^/]*\.js$/.test(base)) return 'setup';
   // THE IMPORTER'S UI (lane 4): the editor route, and what the robot page reaches by `import()` on a
   // click (the share-file reader and writer, the export, the library dialogs). By FILENAME, before
   // the content scans: none of them carries three.js, so they would otherwise land in `other`.
@@ -300,11 +349,6 @@ function routeFor(file, buf) {
   // the scene's own chunk, by FILENAME: once three.js is hoisted into a chunk shared with the
   // importer, `renderScene-*.js` no longer carries the `WebGLRenderer` marker itself
   if (/^renderScene-[^/]*\.js$/.test(base)) return 'scene';
-  // `turretFace-*.js` is a turret's facing guess (`src/robotImport/turretFace.ts`, 2026-12-20), one rule the
-  // 3D scene's `renderImported.ts` and the importer's `motion.ts` both call, so Rollup gives it a chunk of
-  // its own. The BIOBUZZ 3D view preloads it whether or not the player ever opens the importer: billed to
-  // `scene`, 0.17 KB gz, inside the scene's tolerance (no baseline raised)
-  if (/^turretFace-[^/]*\.js$/.test(base)) return 'scene';
   // filename-first for a standalone `.wasm` asset (cheap, and a real one would be named after
   // its source module, e.g. `rapier_wasm3d_bg-<hash>.wasm`), then a content scan for both .js
   // and .wasm alike — content is what actually decided this in the measured build, where the
@@ -556,7 +600,22 @@ const BASELINE = {
   // none of the importer's measuring code is in `main` (its check sentences exist only in
   // `geometry-*.js`), and `src/net/visualCheck.ts` takes its two mesh-box constants from
   // `robotImport/types.ts`, a types-and-constants module (its only import is `import type`).
-  main: { gzip: 1097.36 * 1000 },
+  // 2026-12-26: 1097.36 -> 1120.62 (+23.26), MEASURED. 21.17 of it was already there (drift inside the
+  // tolerance, not attributed here); +2.09 is the wide sandbox ranges: the typed dial and its slider, the
+  // limits table and the settings merge for a build with the narrow ranges.
+  // Later that day: 1120.62 -> 1112.9 (-7.7), MEASURED: the contributors page and the results screen's report
+  // forms are fetched when they are wanted.
+  // 2026-12-26: 1112.9 -> 1111.3, MEASURED: the results screen left for its own chunk (`reveal`), and `main` keeps
+  // the settling line that opens it.
+  // 2026-12-28: 1111.3 -> 1134.4, MEASURED: 21.97 of it was already there (alpha @ d54ae4b5 builds at 1133.27, inside
+  // the tolerance); the rest is the preset picker, its data and the New robot popup.
+  main: { gzip: 1134.4 * 1000 },
+  // 2026-12-28: NEW, MEASURED: first-time setup, fetched once by a device that has never opened DSIM.
+  setup: { gzip: 2.9 * 1000 },
+  // 2026-12-26: NEW, MEASURED: the winter decor's components. Its stylesheet is a lazy file beside it (2 KB), and the
+  // boot screen's half is in `index.html` (+4.3 KB). `main` grew 0.67 KB for the loader and the wiring, inside
+  // the tolerance, so its baseline stays.
+  winterpage: { gzip: 0.73 * 1000 },
   // `@discord/embedded-app-sdk` behind `watchDiscordParticipants`'s dynamic import —
   // loaded only inside a real Discord Activity embed (`onDiscordHost()` gates the
   // import), so no ordinary player downloads it. MEASURED 2026-09-18.
@@ -574,11 +633,15 @@ const BASELINE = {
   // is compiled out of anything but an alpha build (`__DSIM_ZENITH__`, docs/area/autos.md "Going to
   // main"), so the Room's auto seat resolves to its stand-in and Zenith's planner is not carried. An
   // alpha build (`VITE_APP_CHANNEL=alpha`) carries it again and measures about 23 KB higher.
-  hostWorker: { gzip: 818.82 * 1000 },
+  // 2026-12-28: 818.82 -> 835.38, RAISED: the BIOBUZZ rules it hosts, `SIM_PATCH` 12 to 23 (open intakes, sandbox robots,
+  // build limits, folded starts). The last patch is 0.2 KB of it. Nothing new is imported.
+  hostWorker: { gzip: 835.38 * 1000 },
   // 2026-10-07: NEW, MEASURED. `paceWorker-*.js` (see the route table): the server-safe sim and
   // Rapier 2D, the replay player and the curve. The same weight as the LAN host's sim, and like it
   // fetched only by somebody who uses it: a player with a pace on whose curve is not yet stored.
-  paceWorker: { gzip: 725.11 * 1000 },
+  // 2026-12-26: 725.11 -> 739.65 (+14.54), MEASURED: 13.38 of drift already there, +1.16 the wide sandbox
+  // ranges in the sim it carries.
+  paceWorker: { gzip: 739.65 * 1000 },
   // 2026-10-04: 1125.06 -> 1147.60 (+22.54), MEASURED. 22.26 of it was already on alpha
   // (e5c3f6a8 builds 1147.32, 0.24 under the tolerance edge); the side-roller import fix
   // (`SIM_PATCH` 6: `bbImportClipReach`, the patch flag threaded through the 3D compound) is the
@@ -711,10 +774,18 @@ const BASELINE = {
   // 243.22, MEASURED on the merge, which is each branch's own growth added together (auto +0.78,
   // venues +3.75, robots +4.35 over be3dc944's 234.35). The baseline moves to it. 6.8 KB of
   // ceiling left: the next renderer feature that is not drawn on every frame belongs in a lazy
-  // chunk of its own (`bay`, `surfaces`, `postfx` are the pattern).
+  // chunk of its own (`kit`, `surfaces`, `postfx` are the pattern).
   // 2026-12-18: 243.22 -> 246.74, the built size: an import's hood node turned with the turret's pitch
   // (`importedHoodNodes`, `hoodTilt`) and the stored hood's reader, with what this branch carried before.
-  scene: { gzip: 246.74 * 1000, budgetCeiling: 250 * 1000 },
+  // 2026-12-25: 246.74 -> 246.67, MEASURED. The round-three robots took it to 263.67; `imported`, `preview`,
+  // `shotheads` and `extras` below were split out of it, and High's shapes and motor went to `bay`.
+  // 2026-12-26: 246.67 -> 244.19, MEASURED: the closed body and one set of launcher heads for every tier.
+  // The same day: 244.19 -> 249.28, MEASURED: the pocketed side and end plates (`renderPlates.ts`), which Low and Medium
+  // draw too, are 1.81 of it; the commit they started from was already 247.47. 0.7 KB of ceiling left.
+  // 249.28 -> 249.96, MEASURED: the winter decor's merge and the upper plates' rows of ribs. ⚠️ 0.04 KB of ceiling left:
+  // the next thing added here has to move something out first.
+  // 2026-12-26: -> 249.94, MEASURED: the redrawn shooter heads, High's bearing and motor can out of this chunk.
+  scene: { gzip: 249.94 * 1000, budgetCeiling: 250 * 1000 },
   // 2026-09-21, THE EIGHT PAINTED ENVIRONMENTS: 4.01 -> 5.56 (+1.55), well inside the 4 KB
   // tolerance, so the number below is deliberately NOT moved — recorded here for the same reason
   // the `scene` note above records its own under-tolerance creep. The growth is DATA:
@@ -754,10 +825,25 @@ const BASELINE = {
   // `materials` row is `physical` (Extreme, or a Custom that turns it on); a 2D player and a
   // standard-materials 3D player pay nothing.
   surfaces: { gzip: 20.74 * 1000 },
-  // 2026-10-11: NEW. `renderBay-*.js`, the bay under a High robot's deck, measured on the build that
-  // introduced it: the 5203s, the REV hubs and battery, their pure-number layout (`bbBayLayout`) and
-  // the lead router (`bayWires`, 3.3 KB of it). Lazy: fetched by the first High robot built.
-  bay: { gzip: 7.89 * 1000 },
+  // 2026-12-26: `bay` (29.71) -> `kit` (7.00), MEASURED on the build that closed the robot's body: the motors, hubs,
+  // battery, feed, gears and High-only shooters are gone. What is left is High's broken edges, its intake
+  // (`renderKitIntake.ts`), the panels' screws and the Box Tube's string. Lazy: Low and Medium never fetch it.
+  // 7.00 -> 19.70 the same day, MEASURED: the owner asked for the pocketed aluminium heads and intake plates back
+  // (`renderKitShooter.ts`, `renderKitIntake.ts`). `bay` with those in it was 29.71.
+  // 19.70 -> 20.48, MEASURED: the side plates' High-only half (rounded corners, broken edges, pocket walls, screws) came
+  // over from `scene`.
+  // 2026-12-26: 20.48 -> 16.50, MEASURED: no servo, gears, sector or weights on a head.
+  kit: { gzip: 15.64 * 1000 },
+  // 2026-12-25: NEW, all four MEASURED on the build that split them out of `scene`.
+  imported: { gzip: 8.07 * 1000 },
+  preview: { gzip: 4.52 * 1000 },
+  shotheads: { gzip: 2.91 * 1000 },
+  extras: { gzip: 5.86 * 1000 },
+  // 2026-12-26: NEW, MEASURED: the trees, lights, garland and snow round the 3D field (9.61) and the 2D
+  // backdrop's dressing (1.72). Neither is fetched outside the season or with the decor off.
+  winter: { gzip: 11.4 * 1000 },
+  // 2026-12-25: NEW, MEASURED on the build that split it out of `scene` (which went 249.19 -> 247.84).
+  hdri: { gzip: 1.61 * 1000 },
   // 2026-11-02: NEW. `renderXR-*.js`, the WebXR driver station (PR #119), measured on the build that
   // made it lazy: the rig, the session hand-off, the venue scoreboard and the page context that
   // keeps MSAA off the flat view. Lazy: fetched by `createBiobuzzScene` only on a browser that can
@@ -840,6 +926,14 @@ const BASELINE = {
   // 2026-12-14: 24.1 -> 20.9, lowered: the score moved to its own lazy chunk (`score` below), the page
   // keeps the seam, the cue timings and the per-card grid. MEASURED 20.72.
   wrapped: { gzip: 20.9 * 1000 },
+  // 2026-12-26: NEW, the score reveal, with the results screen's report forms. MEASURED 10.75.
+  // Later that day: 10.8 -> 11.6, raised on purpose: the whole results screen is in it now, out of `main`.
+  // MEASURED 11.56.
+  reveal: { gzip: 11.6 * 1000 },
+  // 2026-12-26: NEW, the contributors page, out of `main`. MEASURED 7.48.
+  credits: { gzip: 7.5 * 1000 },
+  // 2026-12-26: NEW, the replay viewer, split out of `main` when its phone pages were added
+  replay: { gzip: 17.4 * 1000 },
   // 2026-12-14: NEW, the card page's music (`score.ts`): a cue per card, the game's own sounds as
   // instruments, split out of `wrapped` and fetched when the page opens. MEASURED 10.24.
   score: { gzip: 10.5 * 1000 },
@@ -930,7 +1024,9 @@ const BASELINE = {
   // reduction and a six-wheel tank, in `motion-*.js` and `geometry-*.js`. Fetched only by the importer.
   // 2026-12-20: 145.37 -> 148.59, the built size: the turret's facing read off its hood, a second turret,
   // and a ramp stowed on a pair of pivots, in `motion-*.js`. Fetched only by the importer.
-  importer: { gzip: 148.59 * 1000 },
+  // 2026-12-28: 148.59 -> 154.29, the built size: 152.34 as it stood, and box select in the preview (`boxPick.ts`,
+  // the chunk it shares with the editor and `motorNames.ts`). Fetched only by the importer.
+  importer: { gzip: 154.29 * 1000 },
   // 2026-11-05: NEW. `gizmo-*.js` 7.78: the placement handles drawn, picked and G-grabbed in the 3D
   // preview (`engine/gizmo.ts`) and three's TransformControls (~5.6 of it). Statically in the engine it
   // put `importer` at 105.4; lazy, the engine keeps 98.7 and only the Mechanisms step fetches this.
@@ -1054,7 +1150,16 @@ const BASELINE = {
   // check of the removed rows; the list as found, the normalising pass, the editor's second search).
   // 2026-12-21: 68.80 -> 72.88, the built size: moving parts Phase 3 (the parts list, row names, the hood row's
   // controls, two-point axles, the exit point, the share check of the new row fields).
-  importerui: { gzip: 72.88 * 1000 },
+  // 2026-12-24: 72.88 -> 91.55, the built size: moving parts Phase 4 (a Detail change carries the player's work by
+  // position: the body matcher, each named thing's parts and links kept from the read it was named at, the tags
+  // worked out from the list as found, one key and one loop for the search that fills it, an edited row kept as the
+  // player's changes, the stored exit point).
+  // 2026-12-25: 91.55 -> 96.34, the built size: edits made at the other Detail are written down and run again on the
+  // setup kept here (`awayEdits.ts`), and Save waits for the list of the build on screen.
+  // 2026-12-25: 96.34 -> 100.47, the built size: what was removed is kept per launcher choice, a search that ends after
+  // the 60 s wait still lands, and a found link follows its row's parts when the player empties it.
+  // 2026-12-28: 100.47 -> 104.51, the built size: Box select and the part colours (`ColorDialog.tsx`, `partColors.ts`).
+  importerui: { gzip: 104.51 * 1000 },
   other: { gzip: 1 * 1000 },
 };
 

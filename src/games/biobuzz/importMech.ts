@@ -19,6 +19,7 @@ import {
   BB_INTAKES,
   BB_LAUNCH_LINE_FRAC,
   BB_LAUNCH_Z0,
+  bbBodyLift,
   BB_PLACE_REACH,
   BB_SIDE_ROLLER_OUT,
   BB_SIDE_ROLLER_PROTRUDE,
@@ -30,6 +31,7 @@ import {
 } from './config';
 import { EDGE_DIR, EDGE_PERP, MOUNT_DIR, bbIntakeEdges, bbIntakeMountOf, edgeGeom, type BbEdge } from './mounts';
 import { bbIntakeKindOf, bbLauncherOf, bbLiftOf } from './mechs';
+import { bbDumperLine } from './deck';
 import type { LocalRect } from './state';
 
 /**
@@ -267,9 +269,10 @@ export function bbImportDumpZ(spec: RobotSpec): number {
   return p ? clamp(p.z, BB_IMPORT_DUMP_Z.min, BB_IMPORT_DUMP_Z.max) : BB_LAUNCH_Z0;
 }
 
-/** the release height a DUMPER's elements leave at, any robot (`BB_LAUNCH_Z0` on a standard one) */
+/** the release height a DUMPER's elements leave at, any robot: on a standard one `BB_LAUNCH_Z0`, up on
+ *  the upper body (`bbBodyLift`) */
 export function bbDumpZ(spec: RobotSpec): number {
-  return spec.imported ? bbImportDumpZ(spec) : BB_LAUNCH_Z0;
+  return spec.imported ? bbImportDumpZ(spec) : BB_LAUNCH_Z0 + bbBodyLift(spec);
 }
 
 /**
@@ -295,7 +298,7 @@ export function bbImportLaunchLine(spec: RobotSpec, edge: BbEdge, spanHalf: numb
  */
 export function bbDumperFrame(spec: RobotSpec, edge: BbEdge): { dist: number; span: number; lateral: number; room?: number } {
   const g = edgeGeom(spec, edge);
-  if (!spec.imported) return { dist: g.dist, span: g.span, lateral: 0 };
+  if (!spec.imported) return { dist: g.dist, span: bbDumperLine(spec, edge) / BB_LAUNCH_LINE_FRAC, lateral: 0 };
   const line = bbImportLaunchLine(spec, edge, g.span * BB_LAUNCH_LINE_FRAC);
   const n = EDGE_DIR[edge];
   const p = EDGE_PERP[edge];

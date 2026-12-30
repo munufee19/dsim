@@ -7,8 +7,9 @@ import { sponsorActive } from '../../sponsor';
 // VALUE import here would close the registry cycle `presets.ts` already hit once at boot
 // (`Cannot access 'BB_PRESET_LIST' before initialization`). `import type` is erased.
 import type { GameStatTile } from '../module';
-import { MOUNT_WORDS, mountPhrase } from '../../ui/labelData';
-import { BB_HOOD_DEFAULT_DEG, bbHopperCap } from './config';
+import { MOUNT_WORDS, mountPhrase, sandboxShotPart } from '../../ui/labelData';
+import { BB_DUMP_MAX_DIST, BB_HOOD_DEFAULT_DEG, bbHopperCap } from './config';
+import type { BbNoFit } from './deck';
 import {
   BB_DEFAULT_INTAKE_MOUNT,
   type BbIntakeMount,
@@ -17,6 +18,7 @@ import {
   bbIntakeMountOf,
 } from './mounts';
 import {
+  type BbIntakeArm,
   type BbIntakeFeed,
   type BbIntakeKind,
   type BbLauncherSpec,
@@ -30,6 +32,7 @@ import {
   bbLauncherOf,
   bbLiftOf,
   bbNectarRejectOf,
+  bbRampEdgeOf,
 } from './mechs';
 
 /**
@@ -61,10 +64,10 @@ export const BB_MODE_LABELS: Record<BbScoreMode, string> = {
  * NECTAR turret to feed). ⚠️ None of these may sell a launcher on hopper size: the hopper is
  * capped at 4 for every build (owner ruling 2026-09-12), so that difference does not exist. */
 export const BB_MODE_BLURBS: Record<BbScoreMode, string> = {
-  turret: 'Aims itself · fires whatever the intake takes',
-  twinturret: 'One POLLEN turret, one NECTAR turret',
-  dumper: 'Heaves the whole hopper · turn to aim',
-  fixed: 'Turn to aim, one range',
+  turret: 'Aims itself',
+  twinturret: 'One for POLLEN, one for NECTAR',
+  dumper: `Whole hopper at once, up to ${BB_DUMP_MAX_DIST} in`,
+  fixed: 'Turn the robot to aim',
 };
 
 /** the label for a resolved LAUNCHER slot. One function so a picker option, a preset card and a
@@ -72,11 +75,6 @@ export const BB_MODE_BLURBS: Record<BbScoreMode, string> = {
  * ruling 2026-09-12), so there is no NONE case. */
 export function bbLauncherLabel(launcher: BbLauncherSpec): string {
   return BB_MODE_LABELS[launcher.kind];
-}
-
-/** the one-line blurb for a resolved LAUNCHER slot. */
-export function bbLauncherBlurb(launcher: BbLauncherSpec): string {
-  return BB_MODE_BLURBS[launcher.kind];
 }
 
 /** WHERE a resolved launcher sits, as a build line's tag says it: one cell for a single turret or a
@@ -128,9 +126,9 @@ export const BB_INTAKE_LABELS: Record<BbIntakeKind, string> = {
  * identically (`mechs.ts`); what differs is whether the hardware can also reach the POLLEN
  * sitting at the bottom of a FLOWER's opening, which the sweeper's roller line never does. */
 export const BB_INTAKE_KIND_BLURBS: Record<BbIntakeKind, string> = {
-  sweeper: 'From the ground only · can’t reach into a FLOWER’s opening',
-  siderollers: 'Reaches into a FLOWER’s opening and pulls the bottom POLLEN out',
-  ramp: 'Deploy to wedge under a FLOWER’s bottom POLLEN · folded, it takes nothing',
+  sweeper: 'Ground only',
+  siderollers: 'Ground and FLOWER',
+  ramp: 'Ground, and FLOWER on a button',
 };
 
 /** what the intake is sized for (`BbIntakeFeed`, `mechs.ts`) */
@@ -139,11 +137,8 @@ export const BB_FEED_LABELS: Record<BbIntakeFeed, string> = {
   mixed: 'POLLEN + NECTAR',
 };
 
-/** ...and the tradeoff. A roller cannot see colour, so a NECTAR intake takes the opponent's too. */
-export const BB_FEED_BLURBS: Record<BbIntakeFeed, string> = {
-  pollen: 'No NECTAR fits, so nothing to sort',
-  mixed: 'Takes the opponent’s NECTAR too · holding one is G408',
-};
+/** ...and the one thing about it nothing else on the screen says. A roller cannot see colour. */
+export const BB_FEED_NOTE = 'Takes the opponent’s NECTAR too (G408)';
 
 /** what a POLLEN + NECTAR intake does with the opponent's NECTAR (`BbNectarReject`, `mechs.ts`) */
 export const BB_REJECT_LABELS: Record<BbNectarReject, string> = {
@@ -153,40 +148,39 @@ export const BB_REJECT_LABELS: Record<BbNectarReject, string> = {
   bar: 'NECTAR bar',
 };
 
-/** what each sorter does. A ramp intake is offered no `bar`: its ramp is one (`bbHasRampBar`), and
- * the builder says so under the choices (`BB_RAMP_BAR_NOTE`). */
+/** what each sorter does. A ramp intake is offered no `bar`: its ramp is one (`bbHasRampBar`), which its
+ * `none` card says (`BB_RAMP_BAR_BLURB`). */
 export const BB_REJECT_BLURBS: Record<BbNectarReject, string> = {
-  none: 'Reverse the intake yourself to spit it out',
-  reverse: 'Sees it, reverses, spits it back out · still G408',
-  passthrough: 'Routes it through and back out · never stops · still G408',
-  bar: 'Drop the bar to keep every NECTAR out',
+  none: 'Reverse the intake yourself',
+  reverse: 'Spits it back out',
+  passthrough: 'Out the other side',
+  bar: 'Keeps all NECTAR out',
 };
 
-/** under a ramp intake's sorter choices: the ramp doubles as the NECTAR bar, on its own button */
-export const BB_RAMP_BAR_NOTE = 'The ramp doubles as a NECTAR bar: the NECTAR bar button holds it at bar height';
+export const BB_RAMP_BAR_BLURB = 'The ramp works as a NECTAR bar';
 
 /** MOUNT labels — kept SHORT, because they sit in a 4-up button grid. The buttons carry no
  * blurb (owner, 2026-09-24). */
 export const BB_INTAKE_MOUNT_LABELS: Record<BbIntakeMount, string> = {
-  front: 'FRONT',
-  back: 'BACK',
-  side: 'SIDES',
-  frontback: 'FRONT+BACK',
+  front: 'Front',
+  back: 'Back',
+  side: 'Sides',
+  frontback: 'Front + back',
 };
 
 /** Position labels, short enough to sit in a 3x3 chassis-map cell. Shared by the turretless
  * firing-edge picker, the turret POSITION picker AND the lift's mast-mount picker — the same
  * nine points every time. */
 export const BB_MOUNT_POS_LABELS: Record<BbMountPos, string> = {
-  frontleft: 'F·LEFT',
-  front: 'FRONT',
-  frontright: 'F·RIGHT',
-  left: 'LEFT',
-  center: 'CENTER',
-  right: 'RIGHT',
-  backleft: 'B·LEFT',
-  back: 'BACK',
-  backright: 'B·RIGHT',
+  frontleft: 'F left',
+  front: 'Front',
+  frontright: 'F right',
+  left: 'Left',
+  center: 'Center',
+  right: 'Right',
+  backleft: 'B left',
+  back: 'Back',
+  backright: 'B right',
 };
 
 /**
@@ -210,12 +204,16 @@ export function bbSpecSheet(spec: RobotSpec): GameStatTile[] {
   const lift = bbLiftOf(spec);
   const feed = bbIntakeFeedOf(spec);
   const reject = bbNectarRejectOf(spec);
+  const ramp = bbRampEdgeOf(spec);
+  // a dumper throws the ball its own way, so a sandbox robot's shot says nothing about one
+  const shot = launcher.kind === 'dumper' ? null : sandboxShotPart(spec);
   const rows: GameStatTile[] = [
-    { label: 'Launcher', value: bbLauncherLabel(launcher), sub: bbLauncherWhere(launcher) },
+    { label: 'Launcher', value: bbLauncherLabel(launcher), sub: bbLauncherWhere(spec, launcher) },
+    ...(shot ? [{ label: 'Shot', ...shot }] : []),
     {
       label: 'Intake',
       value: BB_INTAKE_LABELS[bbIntakeKindOf(spec)],
-      sub: `${mountPhrase(bbIntakeMountOf(spec) ?? BB_DEFAULT_INTAKE_MOUNT)} · ${BB_FEED_LABELS[feed]}`,
+      sub: `${mountPhrase(bbIntakeMountOf(spec) ?? BB_DEFAULT_INTAKE_MOUNT)}${ramp ? `, ramp ${mountPhrase(ramp)}` : ''}, ${BB_FEED_LABELS[feed]}`,
     },
   ];
   // a SORTER is a question only a POLLEN + NECTAR intake has to answer: a POLLEN-only one takes no NECTAR
@@ -237,13 +235,13 @@ export function bbSpecSheet(spec: RobotSpec): GameStatTile[] {
 }
 
 /** where a launcher sits, as a spec-sheet line: a double turret names which turret is where, a
- * fixed shooter its hood, and a single turret or a dumper its one cell. */
-function bbLauncherWhere(launcher: BbLauncherSpec): string {
+ * fixed shooter on a setpoint wheel its one hood angle, and everything else its one cell. */
+function bbLauncherWhere(spec: RobotSpec, launcher: BbLauncherSpec): string {
   if (launcher.kind === 'twinturret' && launcher.mount2) {
-    return `POLLEN ${MOUNT_WORDS[launcher.mount]} · NECTAR ${MOUNT_WORDS[launcher.mount2]}`;
+    return `POLLEN ${MOUNT_WORDS[launcher.mount]}, NECTAR ${MOUNT_WORDS[launcher.mount2]}`;
   }
   const at = mountPhrase(launcher.mount);
-  return launcher.kind === 'fixed' ? `${at} · ${launcher.hoodDeg}° hood` : at;
+  return launcher.kind === 'fixed' && spec.flywheel && !spec.sandbox ? `${at}, ${launcher.hoodDeg}° hood` : at;
 }
 
 /**
@@ -255,10 +253,10 @@ function bbLauncherWhere(launcher: BbLauncherSpec): string {
  * arm and advertised a **CATALYST**, which is Chain Reaction's mechanism and a word that must
  * never appear in this game.
  *
- * ── TWO TILES, ALWAYS BOTH ──────────────────────────────────────────────────
- * The launcher is mandatory and the Box Tube is optional, so a build is one of two shapes, and
+ * ── LAUNCHER, INTAKE, BOX TUBE, ALWAYS ALL ──────────────────────────────────
+ * The launcher and intake are mandatory and the Box Tube is optional, so a build is one of two shapes, and
  * an ABSENT tube is a fact about the robot rather than a tile to hide: only a Box Tube scores a
- * FLOWER, so "this robot cannot score a FLOWER" is exactly what the second tile has to say.
+ * FLOWER, so "this robot cannot score a FLOWER" is exactly what the last tile has to say.
  * Its caption is what the mechanism is FOR ("flower scoring") rather than its kind, so the tile
  * reads correctly on both sides of the line.
  *
@@ -272,16 +270,22 @@ function bbLauncherWhere(launcher: BbLauncherSpec): string {
 export function bbStatTiles(spec: RobotSpec): readonly GameStatTile[] {
   const launcher = bbLauncherOf(spec, BB_HOOD_DEFAULT_DEG);
   const lift = bbLiftOf(spec);
+  const shot = launcher.kind === 'dumper' ? null : sandboxShotPart(spec);
+  const mouths = MOUNT_WORDS[bbIntakeMountOf(spec) ?? BB_DEFAULT_INTAKE_MOUNT];
+  const ramp = bbRampEdgeOf(spec);
   return [
     {
       value: bbLauncherLabel(launcher),
       label: 'launcher',
       sub: bbIsTurreted(launcher)
         ? bbLauncherMountWords(launcher)
-        : launcher.kind === 'fixed'
-          ? `${MOUNT_WORDS[launcher.mount]} · ${launcher.hoodDeg}° hood`
+        : launcher.kind === 'fixed' && spec.flywheel && !spec.sandbox
+          ? `${MOUNT_WORDS[launcher.mount]}, ${launcher.hoodDeg}° hood`
           : MOUNT_WORDS[launcher.mount],
     },
+    ...(shot ? [{ label: 'shot', ...shot }] : []),
+    // half of what tells two single-turret robots apart
+    { value: BB_INTAKE_LABELS[bbIntakeKindOf(spec)], label: 'intake', sub: ramp ? `${MOUNT_WORDS[ramp]}, intakes ${mouths}` : mouths },
     {
       value: bbLiftLabel(lift),
       label: 'flower scoring',
@@ -290,3 +294,22 @@ export function bbStatTiles(spec: RobotSpec): readonly GameStatTile[] {
     },
   ];
 }
+
+/** the intake's mount, and why a build cannot have each */
+export const BB_ARM_LABELS: Record<BbIntakeArm, string> = { fixed: 'Fixed', folding: 'Folding' };
+export const BB_ARM_NO_FIT: Record<BbIntakeArm, string> = { fixed: 'Over 18 in with the intake out', folding: 'A turret stands over it' };
+
+/** why a cell of the chassis map cannot take a mechanism: `bbPickCell`'s answer, or the middle of a double turret's map */
+export type BbCellWhy = BbNoFit | 'tube' | 'middle';
+/** the reason, on the greyed cell itself. ⚠️ NOTHING IS WRITTEN UNDER THE MAP (owner, 2026-12-27: "Stuff like this
+ * is ai slop description text") */
+export const BB_NO_FIT: Record<BbCellWhy, string> = {
+  edge: 'too small here',
+  twin: 'too close to the other turret',
+  middle: 'not with two turrets',
+  tube: 'no room for the Box Tube',
+  mouth: 'intake side',
+  deck: 'too small here',
+  launcher: 'launcher is here',
+  size: 'robot over 18 in',
+};

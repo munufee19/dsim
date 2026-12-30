@@ -1,4 +1,4 @@
-<!-- governs: src/auto/**, scripts/zenith-sim.ts, scripts/zenith-e2e.mjs, scripts/vendor-zenith.mjs, scripts/fetch-zenith.mjs, scripts/zenith-fallback.mjs, scripts/smoke-biobuzz/zenith.ts -->
+<!-- governs: src/auto/**, scripts/zenith-sim.ts, scripts/zenith-e2e.mjs, scripts/vendor-zenith.mjs, scripts/fetch-zenith.mjs, scripts/zenith-fallback.mjs, scripts/smoke-biobuzz/zenith.ts, packages/biobuzz-physics/** -->
 # AUTOS: Zenith `*.auto.json` routines, driven by an auto seat
 
 A Zenith auto is the file a team's robot plays through Zenith's robot runtime, drawn and checked
@@ -256,7 +256,7 @@ its `minBuild`, and DSIM re-vendors and raises `HOST_BUILD` in one commit.
 
 ## The Autonomous panel (`src/ui/AutonomousSetup.tsx`)
 
-The third block of Play ▸ Match setup, in the right column that scrolls inside itself (`docs/area/ui.md`,
+The Autonomous tab of Play ▸ Setup (`docs/area/ui.md`). The notes on a ~450px column are from when it sat in Play's right column (`docs/area/ui.md`,
 THE MENU STAGE). Everything it decides is DOM-free (`src/auto/library.ts`, `src/ui/autoHud.ts`), and the
 `AUTOUI` lane (`scripts/smoke-biobuzz/autosUi.ts`) holds it. From the Zenith UX sweep, 2026-10-20.
 
@@ -290,7 +290,7 @@ THE MENU STAGE). Everything it decides is DOM-free (`src/auto/library.ts`, `src/
   "It ends" / "These end" (`countOf`, `planVerdict`, `warningsFact`).
 - **THE COMMAND LIST IS OPEN FOR AN EMPTY LIBRARY** (DSIM-8) and sits under the Play switch otherwise,
   not below everything, so it is found. Deleting the last auto opens it again.
-- **THE PRE-MATCH CARD SHOWS THE AUTO AS A ROW, AND SAYS WHAT WILL NOT RUN** (W4-D13): an `AUTO`
+- **THE PRE-MATCH CARD SHOWS THE AUTO AS A ROW, AND SAYS WHAT WILL NOT RUN** (W4-D13): an `Auto`
   label and the routine's name, `Manual` when none is seated, or `Off` when the seat refused it (`autoPreValue`); no row at all where a
   build or mode cannot seat one. `GameAutoStatus` carries `unsupported`
   (commands DSIM does not run), `unsupportedConditions` and `notOnRobot`, told apart in
@@ -304,7 +304,7 @@ THE MENU STAGE). Everything it decides is DOM-free (`src/auto/library.ts`, `src/
   that auto starts…" (`SoloSetup.tsx`, `useActiveAutoName`). A picked start used to be ignored with
   nothing said. `saveAutoLibrary` fires `AUTO_LIBRARY_CHANGED` on `window` so that note follows the
   panel's switch; another tab's write arrives as `storage`.
-- **THE BUTTON IS RESET** (W4-D14): the HUD button, the pre-match hint ("R · reset") and this panel's
+- **THE BUTTON IS RESET** (W4-D14): the HUD button, the start card's button and this panel's
   help line all say RESET. RESTART was tried and is 14px wider, which pushed the sponsor chip off a
   360px phone's HUD row. Controls still names the action Restart (`controlsLayout.ts`).
 
@@ -380,14 +380,14 @@ autonomous simply off (2026-11-04, after a contributor could not build).
   AND the build's channel is `alpha`: "Going to `main`"); under Node it reads where
   `@horizon36596/zenith-core` resolves, and fails OPEN (anything it cannot check reads true), so the
   production server can never turn autos off by mistake. False means: on an ALPHA build Solo setup
-  shows the Autonomous heading over `AUTOS_UNAVAILABLE` ("Autonomous isn’t included in this build.")
+  keeps the Autonomous tab over `AUTOS_UNAVAILABLE` ("Autonomous isn’t included in this build.")
   and never loads the panel; `GameView` seats no auto; the lobby sends none; `parseAutoText` and
   `loadZenithAuto` throw `AutoLoadError` with that sentence, which is what a server without Zenith
   answers a `zenithAuto` with.
 - ⚠️ **A BUILD THAT IS NOT ALPHA NEVER MENTIONS AUTONOMOUS, AND ONE HELPER DECIDES.** The sentence above is
   for an alpha developer whose packages are missing. Production, where the feature is not released,
   must show nothing: no heading, no sentence, no gap. `autosMentioned()` (`available.ts`: `ZENITH_AVAILABLE`
-  or channel `alpha`) is asked by every screen that names autos: Match setup (the section), the room
+  or channel `alpha`) is asked by every screen that names autos: the Setup popup (the tab), the room
   roster's AUTO chip, and the privacy inventory's auto-library row (`YourData.tsx`, count included). A new
   screen that names autos asks it too; the day autos ship to production only that line changes.
   `stablecheck.cjs` holds it in a real window. Known and left to the owner: `contributors.ts` credits a
@@ -452,6 +452,25 @@ push, or every build that fetches will refuse them (which is the point).
    the ZENITH lane, and make `ZENITH_AVAILABLE` a plain `true`.
 3. `rm -rf node_modules && npm ci`, then `npm run build`, `server:check`, `npm run test:bb -- --lane
    AUTO`, `npm test`, `bundleaudit`, `docaudit`. Then the branch builds anywhere.
+
+## The physics package (`packages/biobuzz-physics/`)
+
+BIOBUZZ's physics built as a package, so Zenith (or another app) can run an auto itself. Its README is
+the API. The app and the server never import it.
+
+- **NO SECOND COPY.** It bundles the live `src/` and steps `createHeadlessRun` (`headless.ts`), the loop
+  `runAutoHeadless` is. Fix physics in `src/`, never in the package.
+- **THE RECORDER ONLY READS.** `record.ts` and `contacts.ts` look at the world after each tick. A field
+  they need is read there or added to the sim for everyone.
+- `npm run physics:test` compares the packed tarball with a longhand DSIM run, every tick bit for bit, in
+  2D and 3D, on standard and imported robots. Run it after changing `src/auto/`, the BIOBUZZ sim's state
+  fields or the package. `npm run physics:check` typechecks it (`npm run build` does not).
+- ⚠️ **AN AUTO IS NOT BIT-IDENTICAL ACROSS JS ENGINES, HERE OR IN DSIM.** Zenith's follower calls bare
+  `Math.sin`/`atan2`/…, which Node 22 and Chromium 159 round differently, and the runs part at about
+  tick 25. The sim is not the cause: with those functions rounded alike the two agree to the bit
+  (`npm run physics:browser`). Replays are unaffected, because they record commands.
+- 3D contacts count within 0.1 in: pressed shapes rest up to 0.08 in apart by the solver's own distance,
+  and near misses start at about 0.16.
 
 ## Going to `main`
 

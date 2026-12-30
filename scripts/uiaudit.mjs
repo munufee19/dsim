@@ -109,7 +109,8 @@ const BASELINE = {
   // → 105, 2026-09-25: the lockdown/banner merge put one more gap on the tokens.
   // → 99, 2026-11-01: the leaderboard's record detail (now the robot spec sheet) on the tokens.
   // → 96, 2026-11-04: the Records redesign retired the old board's standing strip, robot pill and hub feed.
-  'off-grid-gap': 96,
+  // → 83, 2026-12-25: standing, dodge, misscore and report-queue rules on the tokens; `.mh-watch` retired.
+  'off-grid-gap': 83,
   // 143 → 141, 2026-09-22: the builder hero's rebuild. Its narrow-screen card was spaced in
   // `18px` twice (gap and padding); the one card it became is on the token scale throughout.
   // measured 2026-09-16, when these three rules were written. §4's own ruling ("10px … rounds
@@ -125,7 +126,8 @@ const BASELINE = {
   // What is left is display type (16/18/19/22/24) and the standing gauge's SVG user units.
   // → 11, 2026-09-23: merged upstream's builder-hero rebuild onto design review wave 5.
   // → 9, 2026-11-04: the ranked standing strip's 22px rank went with the Records redesign.
-  'off-scale-font-size': 9,
+  // → 8, 2026-12-25: the standing name is `--ds-t-lg`.
+  'off-scale-font-size': 8,
   // 45 → 43, 2026-09-22: the builder hero's `24px` name and the `10px` CUSTOM chip beside it.
   // The name is `--ds-t-xl`, and the chip is gone: the preset cards right under the hero
   // already show whether the build is one of them.
@@ -149,7 +151,7 @@ const BASELINE = {
   // alliance chips take their -chip-ink tokens and the prompt chip --ds-gold-ink.
   // 14 → 12, 2026-11-04: the HUD's card icon inked its Y / R with two literals; the card signal
   // that replaced it has its own --ds-card-* fills and themed inks.
-  'raw-colour': 12,
+  'raw-colour': 11,
   // measured 2026-09-22 (design review 14-12), when the rule and the --ds-lh-* tokens landed.
   // 78 on the day; the value-identical ones (1, 1.2, 1.45) and the off-standard 1.5 became
   // tokens in the same commit, leaving the odd values (1.02, 1.3, 1.35, 16px …) and the `/n`
@@ -157,7 +159,8 @@ const BASELINE = {
   // 33 → 32, 2026-09-22: `.as-field input` restated .ds-input with its own `/ 1.4`; it is gone.
   // → 29, 2026-09-23: merged upstream's builder-hero rebuild onto design review wave 5.
   // 28 → 27, 2026-11-04: the card icon's `font: … / 1` shorthand went with it.
-  'literal-line-height': 27,
+  // → 7, 2026-12-25: the standing and moderation `font:` shorthands take the tokens.
+  'literal-line-height': 7,
   // measured 2026-09-22 (design review 13-12), when the tip, the banners, the danger button and
   // the LAN panel moved to shell.css. The four left are deliberate: `.ds-dialog-title` is the one
   // title contract the match overlays share with the shell dialogs, `.ds-key.capturing` sits in
@@ -406,7 +409,8 @@ for (const f of css) {
 // ── 6b. shell rules live in shell.css ────────────────────────────────────────
 // styles.css is the in-match sheet (tutorial.css owns its surface). A `.ds-*` rule
 // anywhere else is a shell rule in the wrong file, where a grep of shell.css never finds it.
-for (const f of css.filter((x) => !/shell\.css$/.test(x))) {
+// winter.css is not read here: it dresses shell elements for two months, lazily, all under `[data-winter]`.
+for (const f of css.filter((x) => !/(shell|winter)\.css$/.test(x))) {
   read(f).forEach((l, i) => {
     // `.ds-import*` is the robot importer's own sheet (importer.css), lazy with its editor, the way
     // tutorial.css owns `.ds-tut*` and competitions.css owns `.ds-comp*` (lazy with its pages)

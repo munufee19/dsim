@@ -1,36 +1,51 @@
 import type { RobotSpec } from '../../types';
+import type { BuilderPart } from '../module';
 import { rangeFill } from '../../ui/rangeFill';
+import { bbHoodTravel } from './robot';
 import { FlywheelRows, HoodSlider } from '../../ui/LauncherRows';
+import { SandboxShotRows, SandboxTurretRows } from '../../ui/SandboxRows';
+import { DialField } from '../../ui/DialField';
+import { SANDBOX_LIMITS } from '../../sim/sandboxLimits';
 import {
   BB3_HEIGHT_MAX,
   BB3_HEIGHT_MIN,
-  BB_DUMP_MAX_DIST,
   BB_HOOD_DEFAULT_DEG,
   BB_FIXED_FLY_DEFAULT,
+  BB_FIXED_HOOD_DEFAULT_DEG,
   BB_FIXED_HOOD_MAX_DEG,
   BB_FIXED_HOOD_MIN_DEG,
   BB_SIZE_STEP,
   BB_MASS_STEP,
+  BB_MASS_TWO_SIZE,
   BB_STORAGE_MIN,
   bbDeployedHeightIn,
+  bbMountFits,
+  bbTwoSizeMass,
 } from './config';
+import { bbPickCell, type BbPart } from './deck';
+import { MOUNT_WORDS } from '../../ui/labelData';
 import {
   BB_MOUNT_POSITIONS,
   BB_SCORE_MODES,
   BB_SHOOTER_EDGES,
   BB_INTAKE_MOUNTS,
+  type BbEdge,
+  type BbIntakeMount,
   type BbMountPos,
   type BbScoreMode,
+  bbIntakeEdges,
   bbIntakeMountOf,
   mountsClash,
   occupiedCells,
 } from './mounts';
 import {
+  BB_INTAKE_ARMS,
   BB_INTAKE_FEEDS,
   BB_INTAKE_KINDS,
   BB_LIFT_KINDS,
   BB_LIFT_POSITIONS,
   BB_NECTAR_REJECTS,
+  type BbIntakeArm,
   type BbIntakeFeed,
   type BbIntakeKind,
   type BbIntakeSpec,
@@ -46,14 +61,17 @@ import {
   bbLauncherOf,
   bbLiftOf,
   bbNectarRejectOf,
+  bbRampEdgeOf,
   bbResolveLiftMount,
   bbResolveMount2,
   bbScoreModeMirror,
 } from './mechs';
 import {
-  BB_FEED_BLURBS,
+  BB_FEED_NOTE,
   BB_FEED_LABELS,
-  BB_RAMP_BAR_NOTE,
+  BB_ARM_LABELS,
+  BB_ARM_NO_FIT,
+  BB_RAMP_BAR_BLURB,
   BB_REJECT_BLURBS,
   BB_REJECT_LABELS,
   BB_INTAKE_KIND_BLURBS,
@@ -63,8 +81,11 @@ import {
   BB_MODE_LABELS,
   BB_MOUNT_POS_LABELS,
   bbLiftKindLabel,
+  BB_NO_FIT,
+  type BbCellWhy,
 } from './labels';
-import { bbDials } from './robotConfig';
+import { bbIntakeArmFits, bbIntakeArmMatters, bbIntakeFolds } from './intakeStage';
+import { bbCoerceSpec, bbDials } from './robotConfig';
 
 /**
  * The BIOBUZZ half of the My Robot builder — the `GameModule.Builder` slot.
@@ -94,7 +115,7 @@ import { bbDials } from './robotConfig';
  * Presentational and STATELESS: it renders `spec` and reports edits through `setSpec`. It does
  * NOT coerce — `coerceBiobuzzSpec` is the one chokepoint, and a component that clamped as well
  * would be a second opinion about what is legal. Where it greys a cell out, it asks the SAME
- * predicates the coercer resolves with (`bbCellsAdjacent`, `mountsClash`, `bbLauncherBlocker`),
+ * rules the coercer resolves with (`bbPickCell`, `bbMountFits`),
  * so the click and the coerced result agree before the round-trip.
  */
 export interface BiobuzzBuilderProps {
@@ -105,6 +126,8 @@ export interface BiobuzzBuilderProps {
   /** the robot importer: no Length, Width, Mass or Height dials (they come from the CAD). The
    *  hopper stays: how many POLLEN the robot holds is not in a CAD file. */
   hideFrame?: boolean;
+  /** a phone's tab: this block alone (FLOWER scoring goes with the shooter) */
+  part?: BuilderPart;
 }
 
 /**
@@ -121,13 +144,14 @@ function dialText(v: number, step: number): string {
   return v.toFixed(decimals);
 }
 
-/** hover text for a double turret's cell that cannot take `which` turret, or undefined. */
-function twinCellBlock(m: BbMountPos, at: BbMountPos, other: BbMountPos, otherName: string): string | undefined {
-  if (m === 'center') return 'A double turret can’t use the centre: it neighbours every cell';
-  if (m === other) return `The ${otherName} turret is here`;
-  if (m !== at && bbCellsAdjacent(m, other)) return `Too close to the ${otherName} turret`;
-  return undefined;
+/** the hood the sim gives this build when the player has not set one, in whole degrees */
+function hoodTravelDeg(spec: RobotSpec): { min: number; max: number } {
+  const { lo, hi } = bbHoodTravel(spec);
+  return { min: Math.round((lo * 180) / Math.PI), max: Math.round((hi * 180) / Math.PI) };
 }
+
+/** why a whole kind of part cannot go on, which no chassis size changes */
+const BB_NO_ROOM = 'Won’t fit';
 
 /** what a chassis-map cell carries on top of its own name: the mechanism already bolted there. */
 type BbCellMark = 'turret' | 'nectar' | 'dumper' | 'fixed' | 'tube';
@@ -222,8 +246,8 @@ function BbChassisMap({
   at: BbMountPos;
   /** what the OTHER mechanisms occupy, so a placement is made against the whole robot. */
   marks: Partial<Record<BbMountPos, BbCellMark>>;
-  /** why this cell cannot take the mechanism (its hover text). An ENABLED cell gets none. */
-  blocked?: (m: BbMountPos) => string | undefined;
+  /** why this cell cannot take the mechanism, in its title and its accessible name. An ENABLED cell gets none */
+  blocked?: (m: BbMountPos) => BbCellWhy | undefined;
   onPick(m: BbMountPos): void;
 }) {
   return (
@@ -267,16 +291,17 @@ function BbChassisMap({
               );
             }
             const why = blocked?.(m);
+            const no = why && BB_NO_FIT[why];
             const on = at === m;
             return (
               <button
                 key={m}
                 type="button"
                 className={`bb-cell${on ? ' on' : ''}`}
-                disabled={why !== undefined}
-                title={why}
+                disabled={no !== undefined}
+                title={no}
                 aria-pressed={on}
-                aria-label={mark ? `${BB_MOUNT_POS_LABELS[m]}, ${BB_CELL_MARK_NAMES[mark]}` : BB_MOUNT_POS_LABELS[m]}
+                aria-label={[MOUNT_WORDS[m], mark && BB_CELL_MARK_NAMES[mark], no].filter(Boolean).join(', ')}
                 onClick={() => onPick(m)}
               >
                 {body}
@@ -289,7 +314,7 @@ function BbChassisMap({
   );
 }
 
-export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuilderProps) {
+export function BiobuzzBuilder({ spec, setSpec, hideFrame = false, part }: BiobuzzBuilderProps) {
   // THE TWO SLOTS, READ THROUGH THE CANONICAL RESOLVERS — never off the raw `scoreMode`/
   // `shooterMount`/`bbMech` fields directly, for the same reason `robot.ts` and `elements.ts`
   // don't either: `bbLauncherOf`/`bbLiftOf` are the ONE place "what launcher, and is there a
@@ -299,11 +324,18 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
   const intakeKind = bbIntakeKindOf(spec);
   const feed = bbIntakeFeedOf(spec);
   const reject = bbNectarRejectOf(spec);
+  const rampEdge = bbRampEdgeOf(spec);
+  // (the player's own mount alone: with none, the next edit is read afresh by the size it leaves)
+  const ownArm = spec.bbMech?.intake?.arm;
+  const intake: BbIntakeSpec = { kind: intakeKind, feed, reject, ...(rampEdge ? { rampEdge } : {}), ...(ownArm ? { arm: ownArm } : {}) };
+  const arm: BbIntakeArm = bbIntakeFolds(spec) ? 'folding' : 'fixed';
   const dials = bbDials(spec);
   const store = Math.min(spec.ballStorage ?? dials.storage.max, dials.storage.max);
   // THE HEIGHT, read through the resolver rather than off the raw field (same rule as the
   // launcher above) so an absent height shows the default.
   const deployed = bbDeployedHeightIn(spec);
+  // a sandbox robot types its numbers, over its own ranges
+  const typed = !!spec.sandbox;
 
   // ── WHY EVERY EDIT RE-SENDS `scoreMode`/`shooterMount` ALONGSIDE `bbMech` ──────────────
   // The container is what `coerceBbMech` (`./coerce.ts`) resolves, and the two flat fields are
@@ -317,10 +349,10 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
   // rebuilds `bbMech` from scratch (it is a container, not a set of independent fields), and
   // without this default every one of those edits would silently fold the intake back to the
   // sweeper on the next coercion (`coerceBbMech` reads `bbMech.intake` off exactly what is sent).
-  // The FEED and the sorter are always sent EXPLICITLY, resolved, so a launcher swap keeps the
+  // The RAMP'S SIDE rides along for the same reason. The FEED and the sorter are always sent EXPLICITLY, resolved, so a launcher swap keeps the
   // feed the player picked rather than the one the new launcher would imply; the coercer drops
   // whichever of the two is the default again.
-  function send(next: BbLauncherSpec, nextLift: BbLiftSpec | null, nextIntake: BbIntakeSpec = { kind: intakeKind, feed, reject }) {
+  function send(next: BbLauncherSpec, nextLift: BbLiftSpec | null, nextIntake: BbIntakeSpec = intake) {
     setSpec({
       scoreMode: bbScoreModeMirror(next.kind),
       shooterMount: next.mount,
@@ -331,18 +363,28 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
   /** INTAKE pick. The launcher and the Box Tube survive the swap — same reasoning as `pickLift`
    * keeping the launcher, the other way round — and so do the feed and the sorter. */
   function pickIntake(kind: BbIntakeKind) {
-    send(launcher, lift, { kind, feed, reject });
+    send(launcher, lift, { ...intake, kind });
   }
 
   /** FEED pick: what the intake is sized for. A double turret is always POLLEN + NECTAR, so its
    * POLLEN-only button is disabled rather than offered and then undone by the coercer. */
   function pickFeed(next: BbIntakeFeed) {
-    send(launcher, lift, { kind: intakeKind, feed: next, reject });
+    send(launcher, lift, { ...intake, feed: next });
   }
 
   /** SORTER pick: what a POLLEN + NECTAR intake does with the opponent's NECTAR. */
   function pickReject(next: BbNectarReject) {
-    send(launcher, lift, { kind: intakeKind, feed, reject: next });
+    send(launcher, lift, { ...intake, reject: next });
+  }
+
+  /** RAMP SIDE pick, on a ramp robot that takes in at two ends. */
+  function pickRampEdge(rampEdge: BbEdge) {
+    send(launcher, lift, { ...intake, rampEdge });
+  }
+
+  /** INTAKE ARM pick: bolted on, or folding. The coercer drops it where it is what the size gives anyway. */
+  function pickArm(next: BbIntakeArm) {
+    send(launcher, lift, { ...intake, arm: next });
   }
 
   /** LAUNCHER pick. The mount and hood survive the swap. A corner a turret was bolted to folds
@@ -350,29 +392,39 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
    * so its POLLEN turret folds off it here, and its NECTAR turret is placed at once, so the second
    * map below opens already agreeing with the coercer. */
   function pickLauncher(kind: BbScoreMode) {
-    if (kind === 'twinturret') {
-      const mount = bbFoldTwinMount(launcher.mount);
-      send({ kind, mount, mount2: bbResolveMount2(mount, launcher.mount2), hoodDeg: launcher.hoodDeg }, lift);
-    } else {
-      send({ kind, mount: launcher.mount, hoodDeg: launcher.hoodDeg }, lift);
+    send(newLauncher(kind), lift);
+  }
+
+  /** ONE CELL PICKED for one mechanism: the others give way as little as they have to (`bbPickCell`, the
+   * same rules the coercer resolves with), so no cell that is offered is undone on the way back. */
+  function pickCell(part: BbPart, m: BbMountPos) {
+    const got = spec.imported ? null : bbPickCell(spec, part, m);
+    if (got && 'mech' in got && got.mech) send(got.mech.launcher, got.mech.lift ?? null);
+    else if (part === 'lift') send(launcher, lift && { ...lift, mount: m });
+    else if (part === 'launcher2') send({ ...launcher, mount2: m }, lift);
+    else send(launcher.kind === 'twinturret' ? { ...launcher, mount: m, mount2: bbResolveMount2(m, launcher.mount2) } : { ...launcher, mount: m }, lift);
+  }
+  /** why `part` cannot be at cell `m`, or undefined where it can (`bbPickCell`). An import's parts are where
+   * they were placed on its CAD, so only a cell another one is on is taken there. */
+  function noCell(part: BbPart, m: BbMountPos): BbCellWhy | undefined {
+    if (part !== 'lift' && launcher.kind === 'twinturret' && m === 'center') return 'middle';
+    if (spec.imported) {
+      const taken = part === 'lift' ? m !== lift?.mount && blockers.some((b) => mountsClash({ pos: m, spansEdge: false }, b)) : launcher.kind === 'twinturret' && bbCellsAdjacent(m, part === 'launcher' ? mount2 : launcher.mount);
+      return taken ? (part === 'lift' ? 'launcher' : 'twin') : undefined;
     }
+    const got = bbPickCell(spec, part, m);
+    return 'why' in got ? got.why : undefined;
   }
-
-  /** the launcher's (POLLEN turret's) cell. A double turret's NECTAR cell is re-resolved against
-   * it, which is a no-op for any cell the map lets you click. */
-  function pickLauncherMount(m: BbMountPos) {
-    send(
-      launcher.kind === 'twinturret'
-        ? { ...launcher, mount: m, mount2: bbResolveMount2(m, launcher.mount2) }
-        : { ...launcher, mount: m },
-      lift,
-    );
-  }
-
-  /** a double turret's NECTAR-turret cell. */
-  function pickMount2(m: BbMountPos) {
-    send({ ...launcher, mount2: m }, lift);
-  }
+  /** can the robot be built with this change, on a chassis of any size? */
+  const holds = (next: { launcher?: BbLauncherSpec; lift?: BbLiftSpec | null; mount?: BbIntakeMount; intake?: BbIntakeKind }): boolean => {
+    const intakeMount = next.mount ?? bbIntakeMountOf(spec);
+    return !!spec.imported || bbMountFits({ ...spec, intakeMount, bbMech: { ...spec.bbMech, intake: next.intake ? { ...intake, kind: next.intake } : spec.bbMech?.intake, launcher: next.launcher ?? launcher, lift: next.lift === undefined ? lift : next.lift } }, intakeMount);
+  };
+  /** ...with this intake, on the mouths it has or, where they are too many for it, the front one */
+  const hasIntake = (kind: BbIntakeKind): boolean => holds({ intake: kind }) || holds({ intake: kind, mount: 'front' });
+  const twinAt = bbFoldTwinMount(launcher.mount);
+  const newLauncher = (kind: BbScoreMode): BbLauncherSpec =>
+    kind === 'twinturret' ? { kind, mount: twinAt, mount2: bbResolveMount2(twinAt, launcher.mount2), hoodDeg: launcher.hoodDeg } : { kind, mount: launcher.mount, hoodDeg: launcher.hoodDeg };
 
   /** BOX TUBE pick: none, or a tube. A new tube starts at the back when that is free, else at
    * the first free perimeter cell — the same fallback `coerceBbMech` itself uses. Re-picking the
@@ -386,9 +438,13 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
     send(launcher, lift ?? { kind, mount });
   }
 
-  function pickLiftMount(m: BbMountPos) {
-    if (!lift) return;
-    send(launcher, { ...lift, mount: m });
+  /** a size dial steps over the few sizes in its range the robot cannot be (how far an intake folds in goes with
+   *  the size), so a key press on one never sticks */
+  function setSize(k: 'length' | 'width', v: number) {
+    const way = v < spec[k] ? -1 : 1;
+    let to = v;
+    if (!typed) while (to >= dials[k].min && to <= dials[k].max && bbCoerceSpec({ ...spec, [k]: to })[k] !== to) to += way * BB_SIZE_STEP;
+    setSpec({ [k]: to >= dials[k].min && to <= dials[k].max ? to : v });
   }
 
   const blockers = bbLauncherBlocker(launcher);
@@ -404,62 +460,49 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
   if (launcher.kind === 'twinturret' && launcher.mount2) launcherMarks[launcher.mount2] = 'nectar';
   const tubeMarks: Partial<Record<BbMountPos, BbCellMark>> = lift ? { [lift.mount]: 'tube' } : {};
   const mount2 = launcher.mount2 ?? bbResolveMount2(launcher.mount, undefined);
+  // ONE HEAD FOR BOTH ELEMENTS weighs more: shown on the feed that asks for it and beside the mass
+  const twoSize = bbTwoSizeMass(spec);
+  const oneHead = !spec.sandbox && !spec.imported && (launcher.kind === 'turret' || launcher.kind === 'fixed');
 
   return (
     <>
+      {(!part || part === 'frame') && (
+        <>
       {/* ---- FRAME: first, and re-clamped live by the mechanism blocks below it ---- */}
       <h3 className="ds-subh">Frame</h3>
       <div className="ds-fields">
         {!hideFrame && (
           <>
-          <label className="ds-field">
-            <span className="cap">
-              Length <span className="val">{dialText(spec.length, BB_SIZE_STEP)}&quot;</span>
-            </span>
-            <input
-              className="ds-range"
-              type="range"
-              min={dials.length.min}
-              max={dials.length.max}
-              step={BB_SIZE_STEP}
-              value={spec.length}
-              aria-valuetext={`${dialText(spec.length, BB_SIZE_STEP)} inches`}
-              style={rangeFill(spec.length, dials.length.min, dials.length.max)}
-              onChange={(e) => setSpec({ length: Number(e.target.value) })}
-            />
-          </label>
-          <label className="ds-field">
-            <span className="cap">
-              Width <span className="val">{dialText(spec.width, BB_SIZE_STEP)}&quot;</span>
-            </span>
-            <input
-              className="ds-range"
-              type="range"
-              min={dials.width.min}
-              max={dials.width.max}
-              step={BB_SIZE_STEP}
-              value={spec.width}
-              aria-valuetext={`${dialText(spec.width, BB_SIZE_STEP)} inches`}
-              style={rangeFill(spec.width, dials.width.min, dials.width.max)}
-              onChange={(e) => setSpec({ width: Number(e.target.value) })}
-            />
-          </label>
-          <label className="ds-field">
-            <span className="cap">
-              Mass <span className="val">{dialText(spec.massLb, BB_MASS_STEP)} lb</span>
-            </span>
-            <input
-              className="ds-range"
-              type="range"
-              min={dials.mass.min}
-              max={dials.mass.max}
-              step={BB_MASS_STEP}
-              value={spec.massLb}
-              aria-valuetext={`${dialText(spec.massLb, BB_MASS_STEP)} pounds`}
-              style={rangeFill(spec.massLb, dials.mass.min, dials.mass.max)}
-              onChange={(e) => setSpec({ massLb: Number(e.target.value) })}
-            />
-          </label>
+          <DialField
+            label="Length"
+            value={spec.length}
+            range={{ ...dials.length, step: typed ? SANDBOX_LIMITS.size.step : BB_SIZE_STEP }}
+            unit="in"
+            spoken="inches"
+            show={`${dialText(spec.length, BB_SIZE_STEP)}"`}
+            typed={typed}
+            onChange={(length) => setSize('length', length)}
+          />
+          <DialField
+            label="Width"
+            value={spec.width}
+            range={{ ...dials.width, step: typed ? SANDBOX_LIMITS.size.step : BB_SIZE_STEP }}
+            unit="in"
+            spoken="inches"
+            show={`${dialText(spec.width, BB_SIZE_STEP)}"`}
+            typed={typed}
+            onChange={(width) => setSize('width', width)}
+          />
+          <DialField
+            label="Mass"
+            value={spec.massLb}
+            range={{ ...dials.mass, step: typed ? SANDBOX_LIMITS.massLb.step : BB_MASS_STEP }}
+            unit="lb"
+            spoken="pounds"
+            show={`${dialText(spec.massLb, BB_MASS_STEP)} lb${twoSize ? ` (shooter +${twoSize})` : ''}`}
+            typed={typed}
+            onChange={(massLb) => setSpec({ massLb })}
+          />
           </>
         )}
         {/* HOPPER sits with the FRAME, under the dimensions, because that is what sets it: the
@@ -491,25 +534,23 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
             of number. It stops at `BB3_HEIGHT_MAX` (18), R102's starting cube, so no build has
             to fold to start and there is no stow height to declare. */}
         {!hideFrame && (
-          <label className="ds-field">
-            <span className="cap">
-              Height <span className="val">{dialText(deployed, 1)}&quot;</span>
-            </span>
-            <input
-              className="ds-range"
-              type="range"
-              min={BB3_HEIGHT_MIN}
-              max={BB3_HEIGHT_MAX}
-              step={1}
-              value={deployed}
-              aria-valuetext={`${dialText(deployed, 1)} inches`}
-              style={rangeFill(deployed, BB3_HEIGHT_MIN, BB3_HEIGHT_MAX)}
-              onChange={(e) => setSpec({ heightIn: Number(e.target.value) })}
-            />
-          </label>
+          <DialField
+            label="Height"
+            value={deployed}
+            range={typed ? SANDBOX_LIMITS.heightIn : { min: BB3_HEIGHT_MIN, max: BB3_HEIGHT_MAX, step: 1 }}
+            unit="in"
+            spoken="inches"
+            show={`${dialText(deployed, 1)}"`}
+            typed={typed}
+            onChange={(heightIn) => setSpec({ heightIn })}
+          />
         )}
       </div>
+        </>
+      )}
 
+      {(!part || part === 'intake') && (
+        <>
       {/* ---- INTAKE ---- */}
       <h3 className="ds-subh">Intake</h3>
       {/* THREE cards, same anatomy as the launcher picker below: every build carries an intake,
@@ -521,10 +562,11 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
             key={k}
             className={`ds-opt ${intakeKind === k ? 'on' : ''}`}
             aria-pressed={intakeKind === k}
+            disabled={!hasIntake(k)}
             onClick={() => pickIntake(k)}
           >
             <span className="ot">{BB_INTAKE_LABELS[k]}</span>
-            <span className="od">{BB_INTAKE_KIND_BLURBS[k]}</span>
+            <span className="od">{hasIntake(k) ? BB_INTAKE_KIND_BLURBS[k] : BB_NO_ROOM}</span>
           </button>
         ))}
       </div>
@@ -539,17 +581,16 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
               className={`ds-opt ${feed === f ? 'on' : ''}`}
               aria-pressed={feed === f}
               disabled={locked}
-              title={locked ? 'A double turret has a NECTAR turret to feed' : undefined}
               onClick={() => pickFeed(f)}
             >
               <span className="ot">{BB_FEED_LABELS[f]}</span>
-              <span className="od">{BB_FEED_BLURBS[f]}</span>
+              {f === 'mixed' && <span className="od">{oneHead ? `${BB_FEED_NOTE}, +${BB_MASS_TWO_SIZE} lb` : BB_FEED_NOTE}</span>}
             </button>
           );
         })}
       </div>
       {/* ...AND WHAT IT DOES WITH THE OPPONENT'S NECTAR, offered only when it can take one. A ramp
-          is its own NECTAR bar (`bbHasRampBar`), so it is offered the three sorters and a note; a
+          is its own NECTAR bar (`bbHasRampBar`), so it is offered the other three; a
           `bar` it was saved with does what `none` does there, and shows as `none`. */}
       {feed === 'mixed' && (
         <div className="ds-opts card4">
@@ -558,27 +599,66 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
             return (
               <button key={k} className={`ds-opt ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => pickReject(k)}>
                 <span className="ot">{BB_REJECT_LABELS[k]}</span>
-                <span className="od">{BB_REJECT_BLURBS[k]}</span>
+                <span className="od">{intakeKind === 'ramp' && k === 'none' ? BB_RAMP_BAR_BLURB : BB_REJECT_BLURBS[k]}</span>
               </button>
             );
           })}
         </div>
       )}
-      {feed === 'mixed' && intakeKind === 'ramp' && <p className="ds-hint">{BB_RAMP_BAR_NOTE}</p>}
       <div className="ds-opts four">
         {BB_INTAKE_MOUNTS.map((m) => (
           <button
             key={m}
             className={`ds-opt mini ${bbIntakeMountOf(spec) === m ? 'on' : ''}`}
             aria-pressed={bbIntakeMountOf(spec) === m}
+            disabled={!holds({ mount: m })}
+            title={holds({ mount: m }) ? undefined : BB_NO_ROOM}
             onClick={() => setSpec({ intakeMount: m })}
           >
             <span className="ot">{BB_INTAKE_MOUNT_LABELS[m]}</span>
           </button>
         ))}
       </div>
+      {/* ONE FLOWER RAMP A ROBOT. Where it takes in at two ends, which end the ramp is on */}
+      {intakeKind === 'ramp' && !spec.imported && bbIntakeEdges(bbIntakeMountOf(spec)).length > 1 && (
+        <div className="ds-field">
+          <span className="cap">Flower ramp</span>
+          <div className="ds-opts two">
+            {bbIntakeEdges(bbIntakeMountOf(spec)).map((e) => (
+              <button
+                key={e}
+                className={`ds-opt mini ${rampEdge === e ? 'on' : ''}`}
+                aria-pressed={rampEdge === e}
+                onClick={() => pickRampEdge(e)}
+              >
+                <span className="ot">{BB_MOUNT_POS_LABELS[e]}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {/* DOES IT FOLD AND LIFT, or is it bolted on? The answer the robot has, picked or its size's own */}
+      {bbIntakeArmMatters(spec) && (
+        <div className="ds-field">
+          <span className="cap">Intake arm</span>
+          <div className="ds-opts two">
+            {BB_INTAKE_ARMS.map((k) => {
+              const fits = bbIntakeArmFits(spec, k);
+              return (
+                <button key={k} className={`ds-opt ${arm === k ? 'on' : ''}`} aria-pressed={arm === k} disabled={!fits} onClick={() => pickArm(k)}>
+                  <span className="ot">{BB_ARM_LABELS[k]}</span>
+                  {!fits && <span className="od">{BB_ARM_NO_FIT[k]}</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+        </>
+      )}
 
-
+      {(!part || part === 'shooter') && (
+        <>
       {/* ---- LAUNCHER ---- */}
       <h3 className="ds-subh">Launcher</h3>
       {/* THREE cards: a launcher is mandatory, so there is no "none" to offer. `card4`, not
@@ -589,35 +669,37 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
             key={m}
             className={`ds-opt ${launcher.kind === m ? 'on' : ''}`}
             aria-pressed={launcher.kind === m}
+            disabled={!holds({ launcher: newLauncher(m) })}
             onClick={() => pickLauncher(m)}
           >
             <span className="ot">{BB_MODE_LABELS[m]}</span>
-            <span className="od">{BB_MODE_BLURBS[m]}</span>
+            <span className="od">{holds({ launcher: newLauncher(m) }) ? BB_MODE_BLURBS[m] : BB_NO_ROOM}</span>
           </button>
         ))}
       </div>
       {/* The mount means a different thing per launcher, so it is a different picker.
           SINGLE TURRET: where the turret is BOLTED. It aims itself, so this is a position, not
           a facing. Nine positions laid out as a 3x3 map of the chassis (front row on top).
-          DOUBLE TURRET: two such maps, one per turret, each greying out where the other turret
-          already is.
+          DOUBLE TURRET: two such maps, one per turret. Picking a cell for one moves the other when
+          the two would not fit.
           DUMPER: which chassis EDGE it throws over — four sides, since the launch line spans a
           whole side.
 
-          NO CELL IS GATED against the sweeper: the launcher sits ABOVE the deck and the sweeper
-          on the floor, so a front sweeper feeding a front dumper is a legal build. */}
+          A CELL IS OFFERED WHERE THE PART IS HELD UP (`deck.ts`): its whole ring, or its feet, on
+          the deck of this size. The rest are greyed, and speak for themselves. */}
       {launcher.kind === 'turret' && (
         <BbChassisMap
           caption="Turret position"
           cells={BB_MOUNT_POSITIONS}
           at={launcher.mount}
           marks={tubeMarks}
-          onPick={pickLauncherMount}
+          blocked={(m) => noCell('launcher', m)}
+          onPick={(m) => pickCell('launcher', m)}
         />
       )}
       {launcher.kind === 'twinturret' && (
         // SIDE BY SIDE in a `.ds-fields` row, not stacked: the two turrets are picked against
-        // each other — each map greys out where the other one is — and stacked they were two
+        // each other, and stacked they were two
         // screens apart on a narrow build column.
         <div className="ds-fields">
           <BbChassisMap
@@ -626,8 +708,8 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
             cells={BB_MOUNT_POSITIONS}
             at={launcher.mount}
             marks={{ ...tubeMarks, [mount2]: 'nectar' }}
-            blocked={(m) => twinCellBlock(m, launcher.mount, mount2, 'NECTAR')}
-            onPick={pickLauncherMount}
+            blocked={(m) => noCell('launcher', m)}
+            onPick={(m) => pickCell('launcher', m)}
           />
           <BbChassisMap
             caption="NECTAR turret"
@@ -635,8 +717,8 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
             cells={BB_MOUNT_POSITIONS}
             at={mount2}
             marks={{ ...tubeMarks, [launcher.mount]: 'turret' }}
-            blocked={(m) => twinCellBlock(m, mount2, launcher.mount, 'POLLEN')}
-            onPick={pickMount2}
+            blocked={(m) => noCell('launcher2', m)}
+            onPick={(m) => pickCell('launcher2', m)}
           />
         </div>
       )}
@@ -649,18 +731,36 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
           cells={BB_SHOOTER_EDGES}
           at={launcher.mount}
           marks={tubeMarks}
-          onPick={pickLauncherMount}
+          blocked={(m) => noCell('launcher', m)}
+          onPick={(m) => pickCell('launcher', m)}
         />
       )}
-      {launcher.kind === 'fixed' && (
+      {/* A STANDARD ROBOT'S LAUNCHER HAS NOTHING TO TUNE: its hood and its speed follow the shot. A
+          sandbox robot has its spin, its hood, its turret's stops and its wheel; an import, a wheel held
+          at one speed and an angle */}
+      {spec.sandbox && (launcher.kind === 'turret' || launcher.kind === 'twinturret') && <SandboxTurretRows spec={spec} setSpec={setSpec} />}
+      {spec.sandbox && launcher.kind !== 'dumper' && (
+        <SandboxShotRows
+          spec={spec}
+          setSpec={setSpec}
+          travel={hoodTravelDeg(spec)}
+          oneAngle={BB_FIXED_HOOD_DEFAULT_DEG}
+        />
+      )}
+      {spec.sandbox && launcher.kind === 'fixed' && (
+        <FlywheelRows spec={spec} setSpec={setSpec} allowAuto allowPresets={false} defaultRpm={BB_FIXED_FLY_DEFAULT.rpm[0]} />
+      )}
+      {launcher.kind === 'fixed' && spec.imported && (
         <>
-          <HoodSlider
-            value={launcher.hoodDeg}
-            min={BB_FIXED_HOOD_MIN_DEG}
-            max={BB_FIXED_HOOD_MAX_DEG}
-            onChange={(hoodDeg) => send({ ...launcher, hoodDeg }, lift)}
-          />
-          <FlywheelRows spec={spec} setSpec={setSpec} allowAuto={false} allowPresets={false} defaultRpm={BB_FIXED_FLY_DEFAULT.rpm[0]} />
+          <FlywheelRows spec={spec} setSpec={setSpec} allowAuto allowPresets={false} defaultRpm={BB_FIXED_FLY_DEFAULT.rpm[0]} />
+          {spec.flywheel && (
+            <HoodSlider
+              value={launcher.hoodDeg}
+              min={BB_FIXED_HOOD_MIN_DEG}
+              max={BB_FIXED_HOOD_MAX_DEG}
+              onChange={(hoodDeg) => send({ ...launcher, hoodDeg }, lift)}
+            />
+          )}
         </>
       )}
       {launcher.kind === 'dumper' && (
@@ -672,19 +772,13 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
           cells={BB_SHOOTER_EDGES}
           at={launcher.mount}
           marks={tubeMarks}
-          onPick={pickLauncherMount}
+          blocked={(m) => noCell('launcher', m)}
+          onPick={(m) => pickCell('launcher', m)}
         />
       )}
       {/* NO ELEVATION DIAL FOR EITHER. A turret solves its own elevation per shot, and a dumper
           lobs each dump for its distance (owner, 2026-09-13 — `bbLobThrow`), so a Hood slider
-          would offer a control the sim never reads.
-          ONLY THE DUMPER SAYS SO. Its line carries a NUMBER that is nowhere else on the screen;
-          the turret's said that the control it does not have is not needed, which is a sentence
-          about an absence (`docs/ui-standard.md` §8). */}
-      {launcher.kind === 'dumper' && (
-        <p className="ds-hint">Lobs its load from up to {BB_DUMP_MAX_DIST} in away.</p>
-      )}
-
+          would offer a control the sim never reads. */}
 
       {/* ---- FLOWER SCORING: the Box Tube ---- */}
       <h3 className="ds-subh">Flower scoring</h3>
@@ -698,6 +792,8 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
             key={k}
             className={`ds-opt mini ${lift?.kind === k ? 'on' : ''}`}
             aria-pressed={lift?.kind === k}
+            disabled={!holds({ lift: { kind: k, mount: 'back' } })}
+            title={holds({ lift: { kind: k, mount: 'back' } }) ? undefined : BB_NO_ROOM}
             onClick={() => pickLift(k)}>
             <span className="ot">{bbLiftKindLabel(k)}</span>
           </button>
@@ -714,15 +810,12 @@ export function BiobuzzBuilder({ spec, setSpec, hideFrame = false }: BiobuzzBuil
           cells={BB_LIFT_POSITIONS}
           at={lift.mount}
           marks={launcherMarks}
-          blocked={(m) =>
-            lift.mount !== m && blockers.some((b) => mountsClash({ pos: m, spansEdge: false }, b))
-              ? 'The launcher is mounted here'
-              : undefined
-          }
-          onPick={pickLiftMount}
+          blocked={(m) => noCell('lift', m)}
+          onPick={(m) => pickCell('lift', m)}
         />
       )}
-
+        </>
+      )}
     </>
   );
 }

@@ -1,10 +1,12 @@
 import { lazy, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { GameSettings } from '../game';
-import type { Alliance, GameSettings as GS, RobotSpec } from '../types';
-import { START_POSES } from '../config';
+import type { Alliance, GameSettings as GS, RobotSpec, StartCat, StartPose } from '../types';
+import { MAX_PRELOAD, START_POSES } from '../config';
 import { CHAIN_START_POSES } from '../games/chain/config';
 import { StartPositionEditor } from './StartPositionEditor';
 import { savedStartCap } from './startPositions';
+import { categoryDefaultIndex, derivedRole } from '../net/startRoles';
+import { botLabel } from './SoloSetup';
 import { useAds } from '../ads/AdsProvider';
 import { ChainStartEditor } from './ChainStartEditor';
 import { moduleFor } from '../games';
@@ -23,19 +25,24 @@ import type { ResumedRoom } from './roomReturn';
 import { WebSocketTransport, type Transport } from '../net/transport';
 import { LobbyClient, type MatchStart } from '../net/lobbyClient';
 import { ServerSession } from '../net/serverSession';
-import { coerceRoomSettings, roomCapacity, CUSTOM_ROOM_WATCHERS, ROOMS3_CAP, type RoomSettings, type LobbyPlayer, type QueueMode, type RoomConfig, type ErrorCode, type RoomWatcher } from '../net/protocol';
+import { coerceRoomSettings, roomCapacity, CUSTOM_ROOM_WATCHERS, ROOMS3_CAP, type RoomSettings, type BotPatch, type LobbyPlayer, type QueueMode, type RoomConfig, type ErrorCode, type RoomWatcher } from '../net/protocol';
 import type { NetSession } from '../net/session';
 import { useServerNotice } from '../net/notice';
 import { generateRoomCode, normalizeRoomCode, isValidRoomCode, ROOM_CODE_LENGTH } from '../net/roomCode';
 import { barStatus, canWatch, entryTitle, hostMoveOffered, retriesAsRecord, roomTitle, seatFree, watchesOnRefusal, type PendingSeat, type SeatTo } from './lobbyRules';
 import { RoomScreen, type RoomBots, type RoomHostPanel } from './RoomScreen';
+import { PhoneRoom } from './PhoneRoom';
+import { useIsPhone } from './device';
 import { ConsoleHead } from './ConsoleHead';
 import { useEscape } from './useEscape';
 import { DISCORD_REGION } from '../net/discordActivity';
-import { roomServerHas, roomTakesImportedRobots, roomTakesImportSettings, roomTakesImportVisuals, serverCaps } from '../net/api';
+import { roomServerHas, roomTakesImportedRobots, roomTakesImportSettings, roomTakesSandboxRobots, roomTakesImportVisuals, serverCaps } from '../net/api';
 import { importVisuals, ownLookLine } from '../net/importVisualsClient';
 import { getShareOwnLook, getShowOthersImported, subscribeShareOwnLook, subscribeShowOthersImported } from '../net/importVisualsPref';
 import { IMPORT_FELL_BACK, IMPORT_HOST_OFF_CODE, IMPORTS2_CAP, isImportedSpec } from '../net/imported';
+import { isSandboxSpec } from '../net/sandbox';
+import { isUnrankedSpec } from '../net/unranked';
+import { sameSandbox } from '../sim/sandbox';
 import { ShareLookDialog } from './ShareLookDialog';
 import { ShareLookRow } from './ShareLookRow';
 import { standardRobotFor } from '../settings';
@@ -192,7 +199,8 @@ const hiddenNow = (): number => importVisuals.hiddenSnapshot();
 const hostOffRooms = new Set<string>();
 
 /** the one line "Your robot" shows while the room does not take imports (the lobby's own words, as `IMPORT_FELL_BACK` is) */
-const IMPORT_HOST_OFF_LINE = 'The host turned imported robots off here, so you are using your last standard robot.';
+const HOST_STANDARD_ONLY_LINE = 'The host allows standard robots only, so you are using your last standard robot.';
+const SANDBOX_FELL_BACK = 'This server can’t play sandbox robots yet, so you are using your last standard robot.';
 
 /** The lobby is a full-screen surface, so it cannot use AppShell's side panel.
  * Keep the actual room UI and the shared FriendsPanel as siblings here instead.
@@ -270,6 +278,9 @@ export function Lobby({
   group = '',
   initialName,
 }: Props) {
+  // a phone's room is its own layout of the same room; the Discord activity keeps the desktop's
+  const phone = useIsPhone() && !discordActivity;
+  const Room = phone ? PhoneRoom : RoomScreen;
   const [phase, setPhase] = useState<Phase>('entry');
   const [code, setCode] = useState('');
   /**
@@ -385,10 +396,13 @@ export function Lobby({
    */
   const botTiers = moduleFor(roomGame).bot?.tiers;
   const [serverBots, setServerBots] = useState(false);
+  const [serverBotSetup, setServerBotSetup] = useState(false);
   useEffect(() => {
     let alive = true;
     void serverCaps().then((c) => {
-      if (alive) setServerBots(c.includes('bots'));
+      if (!alive) return;
+      setServerBots(c.includes('bots'));
+      setServerBotSetup(c.includes('botSetup'));
     });
     return () => {
       alive = false;
@@ -403,6 +417,20 @@ export function Lobby({
    * with one line saying so. `importOk` is null while the answer is on its way.
    */
   const importedActive = isImportedSpec(settings.spec);
+  /* ...and SANDBOX ROBOTS (`src/net/sandbox.ts`), the same question of the same server under their own
+     capability. The host's setting covers both kinds. */
+  const sandboxActive = isSandboxSpec(settings.spec);
+  const [sandboxOk, setSandboxOk] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!sandboxActive) return;
+    let alive = true;
+    void roomTakesSandboxRobots().then((ok) => {
+      if (alive) setSandboxOk(ok);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [sandboxActive]);
   // THE IMPORTED ROBOTS on this device, offered in "Your robot" beside the saved ones when the room
   // takes them (the importer, lane 4). The server is asked as soon as there is one to offer, not
   // only once one is active, so the cards can be shown before anybody picks one. Neither the library
@@ -435,12 +463,29 @@ export function Lobby({
   const roomOffNow = (): boolean => (roomSetRef.current ? roomSetRef.current.importedRobots === 'off' : forcedOffRef.current);
   const roomOff = roomSet ? roomSet.importedRobots === 'off' : forcedOffRef.current || hostOffRooms.has(code);
   const sendImport = importedActive && !isRecord && importOk === true && !roomOff;
+  const sendSandbox = sandboxActive && !isRecord && sandboxOk === true && !roomOff;
+  /** the active robot is one this room is not getting, and why: one line, or null */
+  const standInLine =
+    !importedActive && !sandboxActive
+      ? null
+      : isRecord
+        ? 'Record runs use a standard robot.'
+        : (importedActive ? importOk : sandboxOk) === false
+          ? importedActive
+            ? IMPORT_FELL_BACK
+            : SANDBOX_FELL_BACK
+          : (importedActive ? importOk : sandboxOk) === true && roomOff
+            ? HOST_STANDARD_ONLY_LINE
+            : null;
   // an imported look the room refused (out of space, a junk file, an id taken) or never got: said in
   // the robot's own line, so the owner learns why the others see an outline
   const ownLook = useSyncExternalStore(subscribeOwnLook, ownLookNow, ownLookNow);
-  /** the spec this client puts on the wire: the active robot, or the standard one standing in for an import.
+  /** the spec this client puts on the wire: the active robot, or the standard one standing in for an import or a sandbox robot.
    *  ⚠️ `roomOffNow()` and not `roomOff`: this runs inside handlers registered once, which close over an old render */
-  const wireSpec = (s: GS): RobotSpec => (isImportedSpec(s.spec) && (!sendImport || roomOffNow()) ? standardRobotFor(s) : s.spec);
+  const wireSpec = (s: GS): RobotSpec =>
+    (isImportedSpec(s.spec) && (!sendImport || roomOffNow())) || (isSandboxSpec(s.spec) && (!sendSandbox || roomOffNow()))
+      ? standardRobotFor(s)
+      : s.spec;
   // THE OWNER'S OWN LOOK (`ShareOwnLook`): asked once, per device, the first time an imported robot is
   // about to go online. `relays` is whether this room's server holds the look relay at all.
   const shareAnswer = useSyncExternalStore(subscribeShare, getShareOwnLook, getShareOwnLook);
@@ -461,7 +506,6 @@ export function Lobby({
   // the host's "Imported robots" row: only a server that holds the setting (`'robotImport'` and `'imports2'`)
   const [importSettingsOk, setImportSettingsOk] = useState(false);
   useEffect(() => {
-    if (!importerOn) return;
     let alive = true;
     void roomTakesImportSettings().then((ok) => {
       if (alive) setImportSettingsOk(ok);
@@ -611,6 +655,8 @@ export function Lobby({
    * reading "Player" are unattributable, and an editor nobody opened is not read.
    */
   const [setupOpen, setSetupOpen] = useState(idFirst);
+  /** ...or a BOT's (the host's, by roster id), in the same drawer */
+  const [setupBot, setSetupBot] = useState<string | null>(null);
 
   // The profile request may resolve after this screen mounts. Adopt the saved
   // DSIM display name while the player is still choosing a room, but never erase
@@ -1006,7 +1052,7 @@ export function Lobby({
         lobby.clientId === '' &&
         !spectatingRef.current &&
         !hostOffRooms.has(roomCode) &&
-        isImportedSpec(settingsRef.current.spec)
+        isUnrankedSpec(settingsRef.current.spec)
       ) {
         hostOffRooms.add(roomCode);
         lobby.dispose();
@@ -1372,12 +1418,12 @@ export function Lobby({
    */
   const offeredImportRef = useRef<RobotSpec | null>(null);
   useEffect(() => {
-    if (!sendImport || phase !== 'room' || !me || isImportedSpec(me.spec)) return;
+    if (!(sendImport || sendSandbox) || phase !== 'room' || !me || isUnrankedSpec(me.spec)) return;
     if (offeredImportRef.current === settings.spec) return;
     offeredImportRef.current = settings.spec;
     lobbyRef.current?.update({ spec: settings.spec, assists: settings.assists });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sendImport, phase, me?.spec, settings.spec]);
+  }, [sendImport, sendSandbox, phase, me?.spec, settings.spec]);
 
   const mySpec = me?.spec ?? settings.spec;
   /** is this saved robot the one this seat is bringing? The chassis fields, as the swap row
@@ -1389,7 +1435,8 @@ export function Lobby({
     r.drivetrain === mySpec.drivetrain &&
     r.driveRpm === mySpec.driveRpm &&
     r.massLb === mySpec.massLb &&
-    zeroPowerOf(r) === zeroPowerOf(mySpec);
+    zeroPowerOf(r) === zeroPowerOf(mySpec) &&
+    sameSandbox(r, mySpec);
 
   // 2v2 ROLE + consent swap: first robot on the alliance = CLOSE, second = FAR;
   // either can propose a swap the other must accept (see useRoleSwap).
@@ -1525,7 +1572,7 @@ export function Lobby({
   if (autoEntry && phase !== 'room' && phase !== 'error' && !group) {
     const set = create ? coerceRoomSettings('versus', undefined, { preset: 'casual-2v2' }) : undefined;
     return (
-      <RoomScreen
+      <Room
         title={create ? roomTitle(false, listed && signedIn) : 'Room'}
         code={code ? code.toUpperCase() : '······'}
         copied={false}
@@ -1561,6 +1608,7 @@ export function Lobby({
           warn: slowConnect ? STILL_CONNECTING : null,
         }}
         drawer={null}
+        drawerTitle="Your setup"
         drawerOpen={false}
         onCloseDrawer={() => {}}
       />
@@ -1718,8 +1766,7 @@ export function Lobby({
                 struggles with it — practice is where the 2D solve still lives. */}
             {entryMode === 'create' && physicsOffered && (
               <p className="ds-hint">
-                Online rooms run on the 3D physics, so everyone in the room loads it. Practice
-                can still run on the 2D physics.
+                Rooms run on 3D physics. Solo practice can use 2D.
               </p>
             )}
             {entryMode === 'create' && serverRooms2 && !isRecord && (
@@ -1743,7 +1790,7 @@ export function Lobby({
               </div>
             )}
             {entryMode === 'join' && (
-              <label className="ds-field">
+              <label className="ds-field ph-code">
                 <span className="cap">Room code</span>
                 <input
                   className="ds-input"
@@ -1751,6 +1798,7 @@ export function Lobby({
                   onChange={(e) => setCode(normalizeRoomCode(e.target.value))}
                   onKeyDown={(e) => e.key === 'Enter' && joinWithCode()}
                   placeholder={`${ROOM_CODE_LENGTH} characters`}
+                  enterKeyHint="go"
                   maxLength={ROOM_CODE_LENGTH}
                   autoFocus
                 />
@@ -1771,8 +1819,7 @@ export function Lobby({
                     an impossible one. The server's own sentence already covers that case. */}
                 {errorCode === 'region_full' && multiServer() && (
                   <p className="ds-hint warn">
-                    Nothing is wrong with your connection. Choose another region above,
-                    then try again. Whoever you are playing with needs to pick the same one.
+                    Choose another region above and try again. Everyone in the room must pick the same one.
                   </p>
                 )}
                 {/* the season is a home-page setting, not a room one, so this screen can only
@@ -1794,7 +1841,7 @@ export function Lobby({
             <div className="ds-actions">
               {entryMode === 'create' ? (
                 <button className="ds-cta" disabled={phase === 'connecting'} onClick={createRoom}>
-                  {phase === 'connecting' ? 'CREATING…' : 'CREATE ROOM'}
+                  {phase === 'connecting' ? (phone ? 'Creating…' : 'CREATING…') : phone ? 'Create room' : 'CREATE ROOM'}
                 </button>
               ) : (
                 <button
@@ -1900,8 +1947,85 @@ export function Lobby({
           // a `'rooms3'` server seats it on the side it was pressed on; an older one on the emptier side
           onAdd: (a, tier) => lobbyRef.current?.addBot(tier ?? botTier, serverRooms3 ? a : undefined),
           onRemove: (id) => lobbyRef.current?.removeBot(id),
+          onSetup: serverBotSetup ? setSetupBot : undefined,
         }
       : null;
+
+  /** a seat's start-position editor: the player's, or a bot's. Saved poses are this player's own list */
+  const startEditorFor = (o: {
+    p: LobbyPlayer;
+    category: StartCat;
+    locked?: StartCat;
+    onSelect: (sel: { index: number; pose: StartPose | null }) => void;
+    onCategory: (c: StartCat) => void;
+  }): JSX.Element => {
+    // a game's OWN editor, through the module slot, else CR's or DECODE's
+    const StartEd = moduleFor(settings.game).startEditor ?? (settings.game === 'chain' ? ChainStartEditor : StartPositionEditor);
+    return (
+      <StartEd
+        maxSaved={maxSaved}
+        spec={o.p.spec}
+        alliance={o.p.alliance}
+        value={o.p.startPose}
+        startIndex={o.p.startIndex ?? 0}
+        category={o.category}
+        saved={settings.savedStartPoses}
+        lockedCategory={o.locked}
+        onChange={(pose) => pose && o.onSelect({ index: -1, pose })}
+        onPickPreset={(index) => o.onSelect({ index, pose: null })}
+        onCategory={o.onCategory}
+        onSave={(pose) => applyStart(saveStart({ ...settings, startCat: o.category }, pose))}
+        onDeleteSaved={(c, i) => applyStart(deleteSavedStart(settings, c, i))}
+      />
+    );
+  };
+
+  /** the bot whose setup is open; gone with the bot, the crown or the server's support */
+  const botOpen = bots?.onSetup ? shownPlayers.find((p) => p.bot && p.clientId === setupBot) : undefined;
+  const botDrawer = (p: LobbyPlayer): JSX.Element => {
+    const patch = (b: BotPatch): void => lobbyRef.current?.botSetup(p.clientId, b);
+    // no memory of its own: the index the room holds says which role's positions are showing
+    const role = derivedRole(shownPlayers, p);
+    const category = role ?? indexCategory(p.startIndex, settings.game);
+    const load = p.preload ?? MAX_PRELOAD;
+    return (
+      <>
+        <section className="ds-sec">
+          <h2>Difficulty</h2>
+          <div className="ds-segs" role="group" aria-label="Difficulty">
+            {(botTiers ?? []).map((t) => (
+              <button key={t} type="button" className={`ds-seg${p.bot === t ? ' on' : ''}`} aria-pressed={p.bot === t} onClick={() => patch({ tier: t })}>
+                {botLabel(t)}
+              </button>
+            ))}
+          </div>
+        </section>
+        <section className="ds-sec">
+          <h2>Start position</h2>
+          <p className="ds-hint">The bot’s robot is picked when the match starts. Its spot is adjusted to fit that robot.</p>
+          {startEditorFor({
+            p,
+            category,
+            locked: role,
+            onSelect: (sel) =>
+              patch({ startIndex: sel.pose ? categoryDefaultIndex(category, settings.game) : sel.index, startPose: sel.pose }),
+            onCategory: (c) => patch({ startIndex: categoryDefaultIndex(c, settings.game), startPose: null }),
+          })}
+        </section>
+        <section className="ds-sec">
+          <h2>Preloaded POLLEN</h2>
+          <div className="ds-segs" role="group" aria-label="Preloaded POLLEN">
+            {Array.from({ length: MAX_PRELOAD + 1 }, (_, n) => (
+              <button key={n} type="button" className={`ds-seg${load === n ? ' on' : ''}`} aria-pressed={load === n} onClick={() => patch({ preload: n })}>
+                {n}
+              </button>
+            ))}
+          </div>
+          <p className="ds-hint">The rest start in its alliance’s LOADING ZONE.</p>
+        </section>
+      </>
+    );
+  };
 
   const hostPanel: RoomHostPanel | null = isHost
     ? {
@@ -1909,7 +2033,7 @@ export function Lobby({
         onSettings: (patch) => lobbyRef.current?.roomSettings(patch),
         runLength: !!serverRooms3 && serverAutoOnly,
         visibility: !!serverRooms3 && !group && !lanActive(),
-        imports: importerOn && importSettingsOk && !isRecord && !lanActive(),
+        imports: importSettingsOk && !isRecord && !lanActive(),
         signedIn,
         onUnlock: isRecord && roomSet ? () => lobbyRef.current?.unlockRoom() : undefined,
       }
@@ -1921,11 +2045,9 @@ export function Lobby({
     ? 'Your start position isn’t legal for this chassis. Open Setup to fix it.'
     : isHost && restartPending
       ? 'Server is restarting shortly. Starting is paused for a moment.'
-      : importedActive && !isRecord && importOk === false
-        ? IMPORT_FELL_BACK
-        : importedActive && !isRecord && importOk === true && roomOff
-          ? IMPORT_HOST_OFF_LINE
-          : null;
+      : isRecord
+        ? null
+        : standInLine;
   const react = (k: number): void => {
     if (reactBusy) return;
     lobbyRef.current?.react(k);
@@ -1943,7 +2065,7 @@ export function Lobby({
       room={roomInviteTarget}
       openSignal={inviteSignal}
     >
-      <RoomScreen
+      <Room
         title={roomTitle(isRecord, !!roomSet?.listed)}
         code={code.toUpperCase()}
         region={regionLabel}
@@ -1975,13 +2097,17 @@ export function Lobby({
         capacity={capacity}
         isHost={isHost}
         record={isRecord}
-        canWatch={canWatch({ isHost, record: isRecord, lan: lanActive(), activity: !!group })}
+        canWatch={canWatch({ record: isRecord, lan: lanActive(), activity: !!group })}
         canSeat={!lanActive()}
         onTake={(a) => (spectating ? takeSeat(a) : setAlliance(a))}
         onWatch={() => watchRoom(code, true)}
         startLabel={startLabel}
         swap={swapControl}
-        onSetup={() => setSetupOpen(true)}
+        swapAsk={rs.canSwap && !rs.swapping && !!rs.incoming && !swapDismissed}
+        onSetup={() => {
+          setSetupBot(null);
+          setSetupOpen(true);
+        }}
         canMove={(p) => hostMoveOffered(p, roomSet, { isHost, record: isRecord })}
         onMove={(id, a) => lobbyRef.current?.moveMember(id, a)}
         bots={bots}
@@ -2007,8 +2133,9 @@ export function Lobby({
               ? { label: isRecord ? 'START RUN' : 'START MATCH', disabled: !canStart, onClick: () => lobbyRef.current?.start() }
               : undefined,
         }}
+        drawerTitle={botOpen?.bot ? `${botLabel(botOpen.bot)} bot setup` : 'Your setup'}
         drawer={
-          <>
+          botOpen ? botDrawer(botOpen) : <>
             {youSection}
         {me && (
           <section className="ds-sec">
@@ -2024,60 +2151,13 @@ export function Lobby({
                 alliance={me.alliance}
               />
             )}
-            {moduleFor(settings.game).startEditor ? (
-              // a game's OWN editor, through the module slot. The two inline
-              // branches below are DECODE's and CR's, unchanged.
-              (() => {
-                const StartEd = moduleFor(settings.game).startEditor!;
-                return (
-                  <StartEd
-                    maxSaved={maxSaved}
-                    spec={me.spec}
-                    alliance={me.alliance}
-                    value={me.startPose}
-                    startIndex={me.startIndex ?? 0}
-                    category={startRole ?? settings.startCat}
-                    saved={settings.savedStartPoses}
-                    lockedCategory={startRole}
-                    onChange={(startPose) => startPose && applyStart(selectStart(sCat, { index: -1, pose: startPose }))}
-                    onPickPreset={(i) => applyStart(selectStart(sCat, { index: i, pose: null }))}
-                    onCategory={(c) => applyStart(switchCategory(settings, c))}
-                    onSave={(pose) => applyStart(saveStart(sCat, pose))}
-                    onDeleteSaved={(c, i) => applyStart(deleteSavedStart(sCat, c, i))}
-                  />
-                );
-              })()
-            ) : settings.game === 'chain' ? (
-              <ChainStartEditor
-                spec={me.spec}
-                alliance={me.alliance}
-                value={me.startPose}
-                startIndex={me.startIndex ?? 0}
-                category={startRole ?? settings.startCat}
-                saved={settings.savedStartPoses}
-                lockedCategory={startRole}
-                onChange={(startPose) => applyStart(selectStart(sCat, { index: -1, pose: startPose }))}
-                onPickPreset={(i) => applyStart(selectStart(sCat, { index: i, pose: null }))}
-                onCategory={(c) => applyStart(switchCategory(settings, c))}
-                onSave={(pose) => applyStart(saveStart(sCat, pose))}
-                onDeleteSaved={(c, i) => applyStart(deleteSavedStart(sCat, c, i))}
-              />
-            ) : (
-              <StartPositionEditor
-                spec={me.spec}
-                alliance={me.alliance}
-                value={me.startPose}
-                startIndex={me.startIndex}
-                category={startRole ?? settings.startCat}
-                saved={settings.savedStartPoses}
-                lockedCategory={startRole}
-                onChange={(startPose) => startPose && applyStart(selectStart(sCat, { index: -1, pose: startPose }))}
-                onPickPreset={(i) => applyStart(selectStart(sCat, { index: i, pose: null }))}
-                onCategory={(c) => applyStart(switchCategory(settings, c))}
-                onSave={(pose) => applyStart(saveStart(sCat, pose))}
-                onDeleteSaved={(c, i) => applyStart(deleteSavedStart(sCat, c, i))}
-              />
-            )}
+            {startEditorFor({
+              p: me,
+              category: startRole ?? settings.startCat,
+              locked: startRole,
+              onSelect: (sel) => applyStart(selectStart(sCat, sel)),
+              onCategory: (c) => applyStart(switchCategory(settings, c)),
+            })}
           </section>
         )}
 
@@ -2087,10 +2167,8 @@ export function Lobby({
         {me && (
           <section className="ds-sec">
             <h2>Your robot</h2>
-            {/* an imported robot that is NOT going out, and why (see `importOk`): one line */}
-            {importedActive && isRecord && <p className="ds-hint">Record runs use a standard robot.</p>}
-            {importedActive && !isRecord && importOk === false && <p className="ds-hint">{IMPORT_FELL_BACK}</p>}
-            {importedActive && !isRecord && importOk === true && roomOff && <p className="ds-hint">{IMPORT_HOST_OFF_LINE}</p>}
+            {/* an imported or sandbox robot that is NOT going out, and why: one line */}
+            {standInLine && <p className="ds-hint">{standInLine}</p>}
             {/* WHAT YOU ARE BRINGING, said once. When it is one of your saved robots, the lit
                 card below says it; this line is for a build that is not saved, which no card
                 can show. It used to print over the lit card too, in a second vocabulary. */}
@@ -2172,8 +2250,11 @@ export function Lobby({
 
           </>
         }
-        drawerOpen={setupOpen && !!me && !spectating}
-        onCloseDrawer={() => setSetupOpen(false)}
+        drawerOpen={!!botOpen || (setupOpen && !!me && !spectating)}
+        onCloseDrawer={() => {
+          setSetupBot(null);
+          setSetupOpen(false);
+        }}
       />
       {/* THE FIRST TIME AN IMPORTED ROBOT GOES ONLINE ON THIS DEVICE, its owner is asked whether its look (the
           top picture and, in BIOBUZZ, a lighter 3D model: both made from their CAD) may be sent to the

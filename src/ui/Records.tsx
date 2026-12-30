@@ -5,6 +5,10 @@ import { AchievementsPage } from './AchievementsPage';
 import { Leaderboard } from './Leaderboard';
 import { MyRecords } from './MyRecords';
 import { UserSearchBar } from './UserSearchBar';
+import { PhonePage } from './PhonePage';
+import { PhonePick } from './PhonePick';
+import { visibleGameIds } from '../seasonVisibility';
+import { seasonFor } from '../seasons';
 import { RECORDS_PAGES, type RecordsPageKey } from './recordsPages';
 import type { BoardKey, BoardQuery } from './recordsQuery';
 
@@ -21,14 +25,16 @@ interface PageProps {
   onWatchLocal?: (replay: Replay) => void;
   onOpenProfile: (username: string) => void;
   onStanding: () => void;
+  /** A PHONE'S PAGE (`PhonePage`, owner 2026-12-26) */
+  phone?: boolean;
 }
 
-function LeaderboardTab({ myUserId, game, board, onBoard, onGame, onWatch, onOpenProfile }: PageProps) {
-  return <Leaderboard myUserId={myUserId} game={game} query={board} onQuery={onBoard} onGame={onGame} onWatch={onWatch} onOpenProfile={onOpenProfile} />;
+function LeaderboardTab({ myUserId, game, board, onBoard, onGame, onWatch, onOpenProfile, phone }: PageProps) {
+  return <Leaderboard phone={phone} myUserId={myUserId} game={game} query={board} onQuery={onBoard} onGame={onGame} onWatch={onWatch} onOpenProfile={onOpenProfile} />;
 }
 
-function MyRecordsTab({ game, onOpenBoard, onWatch, onWatchLocal, onOpenProfile, onStanding }: PageProps) {
-  return <MyRecords game={game} onBoard={onOpenBoard} onWatch={onWatch} onWatchLocal={onWatchLocal} onOpenProfile={onOpenProfile} onStanding={onStanding} />;
+function MyRecordsTab({ game, onOpenBoard, onWatch, onWatchLocal, onOpenProfile, onStanding, phone }: PageProps) {
+  return <MyRecords phone={phone} game={game} onBoard={onOpenBoard} onWatch={onWatch} onWatchLocal={onWatchLocal} onOpenProfile={onOpenProfile} onStanding={onStanding} />;
 }
 
 function AchievementsTab({ myUserId, game }: PageProps) {
@@ -58,14 +64,58 @@ const PAGES: Record<RecordsPageKey, ComponentType<PageProps>> = {
 export function Records({
   view,
   onView,
+  phone,
   ...props
-}: PageProps & {
+}: Omit<PageProps, 'phone'> & {
+  /** a phone's own page: side tabs and Back (`PhonePage`) */
+  phone?: { onBack: () => void };
   view: RecordsPageKey;
   onView: (v: RecordsPageKey) => void;
 }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const Page = PAGES[view];
   const label = RECORDS_PAGES.find((p) => p.key === view)?.label ?? 'Records';
+  const icon = (
+    <svg className="rb-search-icon" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.5" />
+      <path d="M10.5 10.5 14 14" />
+    </svg>
+  );
+  if (phone) {
+    const games = visibleGameIds();
+    return (
+      <PhonePage
+        title="Records"
+        onBack={phone.onBack}
+        tabs={RECORDS_PAGES.map((p) => ({ id: p.key, label: p.short }))}
+        on={view}
+        onTab={(v) => {
+          setSearchOpen(false);
+          onView(v);
+        }}
+        foot={
+          <button className="ds-btn ph-key" aria-expanded={searchOpen} onClick={() => setSearchOpen((o) => !o)}>
+            Find a player
+          </button>
+        }
+      >
+        {/* in the page's place, field first, so the keyboard covers nothing that is wanted */}
+        {searchOpen ? (
+          <div className="ph-find">
+            <UserSearchBar onOpenProfile={props.onOpenProfile} autoFocus />
+          </div>
+        ) : (
+          <div className="ph-recs">
+            {/* Boards picks the game on its own control line */}
+            {view !== 'leaderboard' && games.length > 1 && (
+              <PhonePick label="Game" value={props.game} options={games.map((g) => ({ value: g, label: seasonFor(g).name }))} onChange={(g) => props.onGame(g as GameId)} />
+            )}
+            <Page {...props} phone />
+          </div>
+        )}
+      </PhonePage>
+    );
+  }
   return (
     <div className="rb-records">
       <h1 className="ds-sr">{label}</h1>
@@ -93,10 +143,7 @@ export function Records({
           aria-label="Find a player"
           onClick={() => setSearchOpen((o) => !o)}
         >
-          <svg className="rb-search-icon" viewBox="0 0 16 16" aria-hidden="true">
-            <circle cx="7" cy="7" r="4.5" />
-            <path d="M10.5 10.5 14 14" />
-          </svg>
+          {icon}
         </button>
         <div id="rb-search" className="rb-search">
           <UserSearchBar onOpenProfile={props.onOpenProfile} />

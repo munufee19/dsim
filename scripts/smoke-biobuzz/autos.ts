@@ -1,3 +1,4 @@
+import { stampReplayRules } from '../../src/sim/replay';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,6 +6,7 @@ import type { Alliance, Artifact, RobotCommand, World } from '../../src/types';
 import { PRE_COUNTDOWN as C_PRE, SIM_DT } from '../../src/config';
 import { BIOBUZZ_SIM } from '../../src/games/biobuzz/sim';
 import { BB_FLOWERS, BB_POLLEN_R, BB_RAMP_DEPLOY_S } from '../../src/games/biobuzz/config';
+import { BB_STAGE_SWING_S } from '../../src/games/biobuzz/intakeStage';
 import { bbFootprint, bbRampSettled } from '../../src/games/biobuzz/robot';
 import { BIOBUZZ_AUTO_COMMANDS } from '../../src/games/biobuzz/auto';
 import type { RobotSpec } from '../../src/types';
@@ -592,8 +594,9 @@ export function autoChecks(check: Check): void {
       const again = t.find((s) => s.id === 'again');
       check(`AUTO ${physics}: setRamp DEPLOY presses the RAMP button and ends with the ramp deployed and settled`, deployedAtHold === true && pressedTicks >= 2, `settled at the wait ${String(deployedAtHold)}, pressed ${pressedTicks} ticks`);
       check(
-        `AUTO ${physics}: ...taking the swing and no more (about ${BB_RAMP_DEPLOY_S} s)`,
-        dep !== undefined && dep.endS - dep.startS >= BB_RAMP_DEPLOY_S - 1e-6 && dep.endS - dep.startS <= BB_RAMP_DEPLOY_S + 0.15,
+        // (the first thing in the match, so its intake comes down first)
+        `AUTO ${physics}: ...taking the swing and no more (about ${BB_RAMP_DEPLOY_S + BB_STAGE_SWING_S} s)`,
+        dep !== undefined && dep.endS - dep.startS >= BB_RAMP_DEPLOY_S - 1e-6 && dep.endS - dep.startS <= BB_RAMP_DEPLOY_S + BB_STAGE_SWING_S + 0.15,
         dep ? `${(dep.endS - dep.startS).toFixed(3)} s` : 'no trace step',
       );
       check(`AUTO ${physics}: setRamp STOW folds it again, and the routine finishes`, seat.status().state === 'done' && r.bbRampOut === false && bbRampSettled(r, world.time) === false, `${seat.status().state}, out ${String(r.bbRampOut)}`);
@@ -1242,7 +1245,8 @@ export function autoChecks(check: Check): void {
 
   // ── W4-D3: a shootAll from a pose the robot cannot score from FIRES, like the robot ─────────
   // Aim Assist is on for every robot, so a held FIRE leaves only when the shot would land. StarterBot
-  // (a tank with a fixed launcher at the back) scores from 41 to 46 in off the cell; from 28 in its
+  // (a tank with a fixed launcher at the back) scores from 22 in off the cell and out (41 in before
+  // `SIM_PATCH` 17 raised its launcher); from 18 in its
   // shootAll held FIRE for the rest of AUTO (29.5 s). The team's robot runs its own shootAll and
   // fires anyway, so once aim assist has had the build's aim window and the aim has settled, the
   // host presses `bbFireUnaimed` (`SIM_PATCH` 9): all four leave, and miss.
@@ -1254,9 +1258,9 @@ export function autoChecks(check: Check): void {
       alliance: 'RED',
       start: { pose: { xIn: -13, yIn: -63, headingRad: Math.PI / 2 } },
       steps: [
-        { id: 'driveOut', kind: 'path', segments: [{ kind: 'line', from: 'current', to: { xIn: -13, yIn: -42 } }], heading: { mode: 'constant', headingRad: Math.PI / 2 } },
+        { id: 'driveOut', kind: 'path', segments: [{ kind: 'line', from: 'current', to: { xIn: -13, yIn: -32 } }], heading: { mode: 'constant', headingRad: Math.PI / 2 } },
         { id: 'shoot', kind: 'command', name: 'shootAll', args: { count: 4 } },
-        { id: 'slide', kind: 'path', segments: [{ kind: 'line', from: 'current', to: { xIn: -36, yIn: -42 } }], heading: { mode: 'constant', headingRad: Math.PI / 2 } },
+        { id: 'slide', kind: 'path', segments: [{ kind: 'line', from: 'current', to: { xIn: -36, yIn: -32 } }], heading: { mode: 'constant', headingRad: Math.PI / 2 } },
       ],
     });
     const window = bbAimWindowS(starter);
@@ -1293,7 +1297,7 @@ export function autoChecks(check: Check): void {
           if (st.cantShoot !== undefined) cant = true;
         }
         check(
-          `AUTO shoot ${physics} ${alliance}: StarterBot from 28 in fires all four once aiming has had its window, and the routine finishes inside AUTO`,
+          `AUTO shoot ${physics} ${alliance}: StarterBot from 18 in fires all four once aiming has had its window, and the routine finishes inside AUTO`,
           seat.status().state === 'done' && ticks * SIM_DT < 30 && held === 4 && r.hopper.length === 0 && firstLaunch - shootStart >= window - 1e-6,
           `${seat.status().state} at ${(ticks * SIM_DT).toFixed(2)} s, hopper ${held} -> ${r.hopper.length}, first shot ${(firstLaunch - shootStart).toFixed(2)} s into the step (window ${window.toFixed(2)})`,
         );
@@ -1319,7 +1323,7 @@ export function autoChecks(check: Check): void {
           );
           // ...and a replay stamped before SIM_PATCH 9 ignores the bit: its shots stay in, as they did
           const old = BIOBUZZ_SIM.createWorld('match', 7, [s], undefined, '2d');
-          old.simPatch = 7;
+          stampReplayRules(old, [], 7);
           startMatch(old);
           for (const c of recorded) {
             map.set(0, c);

@@ -20,6 +20,7 @@
 "build": "tsc -p tsconfig.nozenith.json && env -u VERCEL vite build",
     "preview": "vite preview",
     "test": "node scripts/test-all.mjs",
+    "test:changed": "node scripts/test-all.mjs --changed",
     "test:serial": "tsx scripts/smoke.ts && tsx scripts/smoke-biobuzz/index.ts",
     "test:calibrate": "node scripts/smokeshard.mjs --calibrate",
     "test:bb": "tsx scripts/smoke-biobuzz/index.ts",
@@ -63,7 +64,11 @@
     "field-cad": "node scripts/field-cad.mjs",
     "element-cad": "node scripts/field-cad/elements.mjs",
     "hive-calibrate": "tsx scripts/hive-calibrate.ts",
-    "zenith:sim": "tsx scripts/zenith-sim.ts"
+    "zenith:sim": "tsx scripts/zenith-sim.ts",
+    "physics:pack": "node packages/biobuzz-physics/scripts/pack.mjs",
+    "physics:check": "tsc -p packages/biobuzz-physics/tsconfig.json",
+    "physics:test": "npm run physics:pack && tsx packages/biobuzz-physics/test/index.ts",
+    "physics:browser": "node packages/biobuzz-physics/test/browser.cjs"
   },
   "build": {
     "appId": "com.decodesim.app",

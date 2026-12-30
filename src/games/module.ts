@@ -47,6 +47,9 @@ export interface GameModule extends GameSimModule {
    * ⇒ no chime, which is DECODE and Chain Reaction.
    */
   teleopChimes?: readonly number[];
+  /** the playing surface's half-size where it is smaller than `bounds` (Chain Reaction's hold its
+   * accelerators too): what the winter backdrop is laid round. Absent is `bounds`. */
+  boardHalf?: { halfX: number; halfY: number };
   /** `screenUp` is world-space "up" for z-lift — CR raises the beams into extruded tubes. */
   drawField(ctx: CanvasRenderingContext2D, world: World, screenUp?: Vec2): void;
   /** extra overlays drawn after the field, before robots (DECODE: ramp strips) */
@@ -271,11 +274,13 @@ export interface GameModule extends GameSimModule {
     // NO `lines` ANY MORE. A preset card printed a tagline, a spec line and a loadout chip, three
     // readings of one robot; it prints `buildParts` now, the same one line a saved robot prints,
     // which already reads this game's `statTiles`.
-    /** how many LEADING entries are real, documented robots rather than archetype
-     * demos. The builder rules off after them so a player can tell "this is a real
-     * team's robot" from "this is what a drum shooter feels like". Absent ⇒ all demos.
-     * Mirrors Chain Reaction's `CHAIN_REAL_PRESETS`. */
-    realCount?: number;
+    /** which entries are real, documented robots with no team number to say so (a kit's): the "Real robot" badge */
+    real?(preset: RobotSpec): boolean;
+    /** what a player picks a preset by ("NECTAR", "FLOWERS"), as the picker's filter buttons. Read off
+     *  the build, never a list of names. Absent: no filters. */
+    filters?: readonly PresetFilter[];
+    /** the NAME of the preset a new player starts with. Absent: the first in the list. */
+    first?: string;
   };
   /**
    * DEV-ONLY routes this game mounts under `/<id>/...` (the BIOBUZZ scene gallery).
@@ -300,6 +305,9 @@ export interface GameModule extends GameSimModule {
    */
   tutorial?: TutorialSpec;
 }
+
+/** one tab's worth of a builder (a phone's, `PhoneBuilder.tsx`) */
+export type BuilderPart = 'frame' | 'intake' | 'shooter';
 
 /** props for `GameModule.Builder` and `GameModule.DrivingRows` */
 export interface GameBuilderProps {
@@ -330,6 +338,8 @@ export interface GameBuilderProps {
    * placement editor says WHERE along it). Absent ⇒ the full builder, as before.
    */
   hideFrame?: boolean;
+  /** draw this block alone. Absent ⇒ every block */
+  part?: BuilderPart;
 }
 
 /** props for `GameModule.Preview` — matches `RobotPreview` / `ChainRobotPreview` */
@@ -355,6 +365,13 @@ export interface GamePreviewProps {
    * not a turntable. Absent ⇒ no live scene, which is every host that existed before this.
    */
   allow3d?: boolean;
+}
+
+/** one filter button over the presets (`src/ui/RobotPicker.tsx`) */
+export interface PresetFilter {
+  id: string;
+  label: string;
+  has(spec: RobotSpec): boolean;
 }
 
 /**
@@ -753,6 +770,8 @@ export interface RobotPreviewScene {
   readonly element: HTMLCanvasElement;
   /** show this build. Cheap to call on every render — an unchanged build rebuilds nothing. */
   setSpec(spec: RobotSpec, alliance: Alliance): void;
+  /** the robot with its intake down, as it drives, or (the default) as it starts a match */
+  setDown(down: boolean): void;
   /** fix or release the quality tier (`null` follows the device preference again). No
    * `'extreme'`, same reason as `RobotPreviewOptions.quality` above: a fixed tier tops out at
    * High, and Extreme is a live device's own (a hand pick, or Auto after a measured trial),
@@ -762,8 +781,9 @@ export interface RobotPreviewScene {
   /** ONE frame at `size`x`size` CSS pixels, synchronously, as a PNG data URL — of `spec` when
    * given, with the build on show put back before the task ends. */
   capture(size: number, spec?: RobotSpec, alliance?: Alliance): string;
-  /** resolves once the first build's shaders are compiled off the main thread */
-  ready(): Promise<void>;
+  /** resolves once `spec` (else the build on show) can be drawn as it will stay, an import's code and mesh
+   * included, and the first build's shaders are compiled off the main thread */
+  ready(spec?: RobotSpec): Promise<void>;
   dispose(): void;
 }
 

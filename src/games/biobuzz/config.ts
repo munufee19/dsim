@@ -38,10 +38,11 @@
  * empty field, because it would look finished.
  */
 
+import { tuneOf } from '../../sim/sandbox';
+import { SANDBOX_LIMITS } from '../../sim/sandboxLimits';
 import type { Alliance, AssistConfig, DrivetrainType, FlywheelSpec, RobotSpec, StartCat, Vec2, World } from '../../types';
-import { DRIVETRAIN_LIMITS, INTAKE_PRESETS, ROBOT_MAX_SIZE } from '../../config';
+import { DRIVETRAIN_LIMITS, INTAKE_PRESETS, INTAKE_RAIL_T, ROBOT_MAX_SIZE } from '../../config';
 import { clamp, datan2, dcos, dsin, hyp, wrapAngle } from '../../math';
-import { lengthLimits, widthLimits } from '../../sim/drivetrain';
 import { importPlaceExit, importPlacePoint } from '../../sim/importedMech';
 import {
   BB_DEFAULT_INTAKE_MOUNT,
@@ -53,12 +54,13 @@ import {
   bbIntakeMountOf,
   bbShooterEdgeOf,
   edgeGeom,
-  mountOrigin,
-  turretLocal,
+  type BbEdge,
+  bbIntakeEdges,
 } from './mounts';
+import { BB_TUBE_FLANGE, BB_TUBE_INSET, bbBodyPlan, bbDumperStand, bbFitBuild, bbFitCeil, bbFitFloor, bbTubeBase, turretLocal } from './deck';
 // `mechs.ts` is a LEAF over `types` + `mounts`, so this import adds no cycle — the same reason
 // `mounts.ts` itself is safe to import here.
-import { type BbIntakeKind, bbLauncherOf, bbLiftOf, bbResolveMount2 } from './mechs';
+import { type BbIntakeKind, bbHeadSize, bbIntakeKindOf, bbLauncherOf, bbLiftOf, bbRampMouth, bbResolveMount2 } from './mechs';
 // THE FIELD'S DIMENSIONS ARE GENERATED FROM THE CAD, NOT TYPED HERE (owner ruling, 2026-09-18:
 // "the CAD is authoritative for dimensions"). `fieldDims.gen.ts` is written by `npm run
 // field-cad` out of `public/models/biobuzz/field-measurements.json`, and its header states the
@@ -366,6 +368,20 @@ export const BB_HIVE_TAGS: Record<Alliance, { north: readonly number[]; south: r
   red: { north: [30, 31, 32, 33], south: [34, 35, 36, 37] },
   blue: { north: [42, 43, 44, 45], south: [38, 39, 40, 41] },
 };
+
+/**
+ * THE APRILTAG CLUSTER LAYOUT — §9.9 Fig 9-15 (p75, TU08), dimensions as printed (the drawing
+ * itself is "not to scale"). Used by the 3D sticker (`renderFieldGlb.ts`).
+ *
+ * Across the CELL, each tag's centre from the cluster centreline, ids ascending left to right
+ * seen from below: 2.75 in and 6.5 in either side (pairs 3.75 in apart, 5.5 in between the
+ * inner two). FIRST's printable sticker (`/ftc/field/apriltag-art`) and the FTC SDK's
+ * `AprilTagGameDatabase` have the same numbers.
+ */
+export const BB_TAG_ACROSS_IN: readonly number[] = [-6.5, -2.75, 2.75, 6.5];
+/** the tag row's centreline is 2.75 in above the Reference Hole centreline (Fig 9-15), and the
+ *  holes sit on the sticker's bottom edge, the edge toward the field centre */
+export const BB_TAG_ROW_ABOVE_HOLES_IN = 2.75;
 
 /** which CELL faces UP at staging (§10.3.1, Fig 10-2 p83): each HIVE is tilted so the cell
  * that points at a FLOWER is DOWN, which puts red's south cell and blue's north cell up. */
@@ -789,7 +805,7 @@ export const BB_DEFAULT_INTAKE: BbIntakeStyle = 'sweeper';
  *
  * Every BIOBUZZ reader of "how far does the sweeper stick out" goes through this: `bbMouths`
  * (the capture area AND what both renderers draw), `bbFootprint` (the collision extent),
- * `bbRobotSolids` (the side plates a POLLEN meets) and the intake model in `bbIntakeAct`.
+ * the 3D compound's lintel, filler and arms (`sim3d/bodies.ts`) and the intake model in `bbIntakeAct`.
  * It is deliberately the SHARED preset's own number — 3.0 / 3.5 / 5.0 in for sloped / vector /
  * triangle, which is the 3–5 in an over-bumper intake really reaches — because
  * `footprintExtents` (`src/sim/field.ts`) grows the hitbox from that same preset, and a BIOBUZZ
@@ -829,8 +845,8 @@ export const BB_INTAKE_DRAW_IN = 84;
  * inboard pull. A full-width sweeper takes an element mostly straight back over the bumper; the
  * compliant wheels' funnel is a secondary effect, not the main one.
  * WAS 0.5. Raised to 0.6 alongside the `BB_INTAKE_DRAW_IN` bump — ceiling check 2:
- * `DRAW_IN * CENTRE_FRAC` = 84*0.6 = 50.4, comfortably under `BB_INTAKE_CROSS_MAX` (80), same
- * margin shape as before (was 52*0.5=26/80). This is the exact self-trip class of bug the
+ * `DRAW_IN * CENTRE_FRAC` = 84*0.6 = 50.4, comfortably under `BB_INTAKE_CROSS_MAX` (120, and 80
+ * before `SIM_PATCH` 16). This is the exact self-trip class of bug the
  * funnel's own lateral pull can cause against its own `CROSS_MAX` on the next tick — keep the
  * product well clear of the ceiling whenever either constant moves again. */
 export const BB_INTAKE_CENTRE_FRAC = 0.6;
@@ -847,12 +863,18 @@ export const BB_INTAKE_GRIP_ACCEL = 1200;
 /** the FEED THROAT, as a fraction of the mouth's lateral half-span. An element has to be drawn
  * into this band to be swallowed — everything else is the funnel's job, and it costs TIME. */
 export const BB_INTAKE_THROAT_FRAC = 0.72;
+/** how far INSIDE that band (in) the rollers aim an element coming in from an end (`SIM_PATCH` 16) */
+export const BB_INTAKE_THROAT_IN = 0.75;
 /** how far past the roller line an element's CENTRE may be (on top of its own radius) and still
  * count as touching the rollers. A contact tolerance, not extra reach: in 3D the chassis
  * collider is `robotExtents` — the roller line itself — so an element resting on it sits within
  * a hair of the rect bound and a strict test missed it entirely (measured: 0/1 at the mouth's
  * lateral edge, and 35–70 ticks where 2D took 15). */
 export const BB_INTAKE_LIP = 0.35;
+/** how far an element presses into the tread of the wheel that grips it (in): from `SIM_PATCH` 18 a grip
+ * starts where the drawn wheel touches the element, and this is the only allowance on it
+ * (`bbRollerTouches`). The drawn wheels clear the tiles by 0.1 in less than an element is tall. */
+export const BB_INTAKE_SQUEEZE = 0.1;
 /** how far INBOARD of the frame face an element must have been drawn to be swallowed — the
  * throat depth. With `BB_INTAKE_DRAW_IN` this is what makes a capture a SHORT TRANSIT (~3–6
  * ticks from the roller line) instead of a teleport out of the whole mouth rect. */
@@ -880,14 +902,30 @@ export const BB_INTAKE_LANE_W = 9;
  * inboard closing speed relative to the robot reaches `CLOSE_REF` in/s. */
 export const BB_INTAKE_CLOSE_REF = 30;
 export const BB_INTAKE_CLOSE_BONUS = 0.6;
-/** an element crossing the mouth SIDEWAYS faster than this (in/s, relative to the robot) is not
- * gripped at all — the rollers spin under it and it carries on past. */
-export const BB_INTAKE_CROSS_MAX = 80;
+/** an element crossing the mouth SIDEWAYS faster than this (in/s, relative to the bar) is not
+ * gripped at all — the rollers spin under it and it carries on past. Above every drivetrain's
+ * full-speed strafe (85 in/s, a 600 rpm mecanum, is the fastest measured), so a driver strafing
+ * into an element always takes it; an element rolling across faster than that is still missed. */
+export const BB_INTAKE_CROSS_MAX = 120;
+/** ...and before `SIM_PATCH` 16, when a full-speed strafe on the fastest drivetrains was over it */
+export const BB_INTAKE_CROSS_MAX_PRE16 = 80;
+/** how far BEHIND the frame's face, in element radii, the end of the bar still reaches an element
+ * outboard of it (`SIM_PATCH` 16): enough to roll one that meets the frame's corner round it. */
+export const BB_INTAKE_END_BACK = 0.6;
 /** wall clearance (in, past the element's own skin) under which an element counts as PINNED and
  * is taken wherever it lies across the roller, at the slow end of the timing. A funnel cannot
  * centre something a wall is holding — DECODE learned this as "I can't intake a ball in the
  * corner anymore" and `INTAKE_WALL_GRAB` is the same rule. */
 export const BB_INTAKE_WALL_GRAB = 1.2;
+/** speed relative to the bar (in/s) under which an element a wall is holding against the END of it
+ *  counts as wedged, and is taken there (`SIM_PATCH` 16) */
+export const BB_INTAKE_WEDGE_V = 12;
+/** an element carried round a SIDE ROLLER is steered to this far off its tread (in), so the grip
+ *  never presses it into the wheel, and back onto that line at this rate (1/s) (`SIM_PATCH` 16) */
+export const BB_INTAKE_WHEEL_GAP = 0.15;
+export const BB_INTAKE_WHEEL_HOLD = 20;
+/** ...and carried round at this speed (in/s) */
+export const BB_INTAKE_WHEEL_V = 40;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ROBOT — running the intake backwards, and the opponent-NECTAR sorters (`nectarReject.ts`)
@@ -1174,11 +1212,10 @@ export const BB_FLOWER_BITE = 0.5;
  * this section, which kept 1.90 and answered the complaint with packaging alone: "The side
  * rollers are rendered as being covered and still sticking out a ton. It cant be covered fully
  * because it needs to actually touch the balls"). That draft capped each wheel with a retainer
- * plate on the wheel's OWN radius — in plan, the whole wheel. It is a REAR YOKE now: a strap
- * above and a strap below, both running diagonally from the side arm's rail to the AXLE and
- * stopping there in a `BB_SIDE_ROLLER_BOSS_R` bearing boss, with nothing drawn forward of the
- * axle line except that boss and **223° of tread** left visible from every angle, full height.
- * The wheel itself is a hub with a lugged compliant tread. Both renderers build it and the RENDER
+ * plate on the wheel's OWN radius — in plan, the whole wheel. It hangs from its
+ * own motor under a plate bolted beneath the front brace now (`bbSideRollerMount`), with nothing
+ * drawn beside it, below it, or past the tip line outside a `BB_SIDE_ROLLER_BOSS_R` boss above it.
+ * The wheel itself is a hub with a ribbed compliant tread. Both renderers build it and the RENDER
  * lane measures the open arc off the built meshes' own vertices rather than trusting the numbers.
  */
 export const BB_SIDE_ROLLER_R = 1.5;
@@ -1196,49 +1233,43 @@ export const BB_SIDE_ROLLER_OUT = 0.15;
  * old 1.90 that costs neither retrieval population anything measurable — see this section's own
  * header for the two sweeps that fix both ends. */
 export const BB_SIDE_ROLLER_PROTRUDE = BB_SIDE_ROLLER_OUT + BB_SIDE_ROLLER_R;
-/** the yoke's own sheet (in): the plate above the wheel and the plate under it, both cantilevered
- * off the side arm's rail and stopping at the AXLE. The BOTTOM plate is what sets this — it has
- * to fit between the wheel's underside (`BB_SIDE_ROLLER_Z − H/2` = 0.5) and the FLOWER's lower
- * ring plate rim (0.354 in, the one thing at that height the module drives over), which leaves
- * 0.146 in; 0.12 is the nearest real sheet with clearance left (0.026 in). */
+/** the wheel's mount (in): a flat plate bolted under the front brace and the side plate's nose, its top
+ * at the mouth's slot (`BB3_MOUTH_SLOT_Z`), so it is under the FLOWER's upper plate (3.904). */
 export const BB_SIDE_ROLLER_PLATE_T = 0.12;
-/** how far BACK along the side arm the yoke's plates run from the wheel's axis (in) — far enough
- * inboard of the arm's own nose that the module reads as bolted along the rail rather than hung
- * off its end. Drawing only; nothing in the sim reads it. */
-export const BB_SIDE_ROLLER_YOKE_BACK = 2.4;
 /**
- * ⚠️ **THE BRACKET IS A REAR YOKE AND IT MAY NOT COVER THE WHEEL** (owner, 2026-09-21, rejecting
- * the housed module: "The side rollers are rendered as being covered and still sticking out a
- * ton. It cant be covered fully because it needs to actually touch the balls"). The plates run
- * from the arm to the AXLE and stop there in a bearing BOSS of this radius; nothing is drawn
- * forward of the axle line except that boss, and nothing caps the wheel's radius. The yoke STRAP
- * is `BB_SIDE_ROLLER_YOKE_W` wide and rides on the arm rail's own centreline, which is what keeps
- * the working arc open: MEASURED off the rail's `armY` on the default chassis, the strap first
- * occludes the wheel from above at **111.6°** off the outward direction, so **223°** of tread —
- * the whole forward and outboard working arc — is visible from every angle, full height. A
- * 0.9-wide strap (the first draft) starts occluding at 90° and leaves only 180°.
+ * ⚠️ **NOTHING MAY COVER THE WHEEL** (owner, 2026-09-21, rejecting the housed module: "The side
+ * rollers are rendered as being covered and still sticking out a ton. It cant be covered fully because
+ * it needs to actually touch the balls"). Past the tip line the mount is within this radius of the
+ * wheel's axis, and so is the motor under it that carries the wheel; nothing is below the wheel or
+ * beside it. (Until 2026-12-25 a yoke held it: a strap over the wheel and a second under it.)
  */
 export const BB_SIDE_ROLLER_BOSS_R = 0.55;
-/** the yoke strap's width (in) — see `BB_SIDE_ROLLER_BOSS_R` for the 223°-of-tread measurement
- * this number is chosen by. */
-export const BB_SIDE_ROLLER_YOKE_W = 0.5;
-/**
- * how far inboard of the mouth's lateral edge the yoke strap rides (in): the side ARM RAIL's own
- * centreline, `BB_INTAKE_ARM_INSET` (`BB_PLATE_T` 0.22 + 0.06) plus half a rail (`INTAKE_RAIL_T`
- * 0.5). Both of those live in `scene/renderRobots.ts`, which `drawRobot.ts` may not import (the
- * lazy-chunk boundary the RENDER lane enforces), so the ONE number both drawings place the yoke
- * by lives here instead of being typed twice — the same treatment `bbSideRollerY` gets, and the
- * RENDER lane asserts it against the 3D arm's own `armY` rather than trusting it.
- */
-export const BB_SIDE_ROLLER_YOKE_INSET = 0.53;
-/** the yoke strap's own y off the mouth's centreline, for a mouth of half-width `mouthHalf` (in).
- * ONE placement, read by the 3D scene, the 2D sprite and the checks. */
-export function bbSideRollerYokeY(mouthHalf: number): number {
-  return mouthHalf - BB_SIDE_ROLLER_YOKE_INSET;
+/** the mount's outline (x, y) in the mouth's frame, for the wheel at (`x`, `y`) and the side plate's
+ * outer face at `e` (signed): the 3D plate and the 2D one */
+export function bbSideRollerMount(tip: number, x: number, y: number, e: number): [number, number][] {
+  const s = Math.sign(e);
+  const r = BB_SIDE_ROLLER_BOSS_R;
+  const p: [number, number][] = [
+    // (a tab back along the side plate's foot, under it and just outside it)
+    [tip - 1, e + s * 0.24],
+    [tip - 1, e - s * 0.1],
+    [tip - 0.42, e - s * 0.1],
+    [tip - 0.42, y - s * 1.1],
+    [tip - 0.05, y - s * 1.1],
+    [x + r * 0.3, y - s * r * 0.95],
+    [x + r * 0.95, y - s * r * 0.3],
+    [x + r * 0.95, y + s * r * 0.3],
+    [x + r * 0.3, y + s * r * 0.95],
+    [tip - 0.05, e + s * 0.24],
+  ];
+  return s > 0 ? p.reverse() : p;
 }
+/** a side roller's plate and the FLOWER ramp's arms: how far in from the mouth's edge (in). The rest of
+ *  the drawn intake's numbers are `intakeWheels.ts`'s and `scene/renderIntakeLay.ts`'s. Drawing only. */
+export const BB_INTAKE_ARM_INSET = 0.28;
 /** the wheel's own HUB radius (in): a moulded centre with the compliant tread lugged round it,
- * the same hub-and-lug language the sweeper's barrel uses. Drawing only — the SOLID is the full
- * `BB_SIDE_ROLLER_R` cylinder, and the drawn lugs' outer corners land exactly on it. */
+ * Drawing only — the SOLID is the full `BB_SIDE_ROLLER_R` cylinder, and the drawn tread's extremes
+ * land exactly on it. */
 export const BB_SIDE_ROLLER_HUB_R = 0.62;
 /** how far INBOARD of the mouth's lateral edge a wheel's axis sits (in): its own radius plus a
  * 0.1-in clearance to the side arm's plane. */
@@ -1399,12 +1430,25 @@ export const BB_RAMP_PIVOT_BACK = 2.0;
  * end into its bearing — a rail through an axle, at every width. On the shaft, the rail's eye IS
  * the bearing: nothing crosses anything, and every point of the blade stays 4.9 in from the axle
  * at EVERY swing angle, clear of the 2.0-in flap sweep without shortening the deck. It is how a
- * real over-the-roller ramp is carried. `BB3_MOUTH_SLOT_Z + 0.9` is `scene/renderRobots.ts`'s
- * `BB_ROLLER_Z` (the RENDER lane pins the two together); spelled from `BB_NECTAR_R` because
- * `BB3_MOUTH_SLOT_Z` is declared further down this file. The rails get steeper (18.7° → 36°) and
+ * real over-the-roller ramp is carried. (The drawn
+ * roller has stood 0.3 in forward of and 0.3 above this pivot since 2026-12-25, smaller and round, and
+ * the drawn arms turn on studs outside the side plates; nothing here moved.) Spelled from `BB_NECTAR_R`
+ * because `BB3_MOUTH_SLOT_Z` is declared further down this file. The rails get steeper (18.7° → 36°) and
  * longer (5.8 → 6.9 in), so a folded ramp stands 11.4 in tall, still inside R102's cube.
  */
 export const BB_RAMP_PIVOT_Z = 2 * BB_NECTAR_R + 0.9;
+/**
+ * how far INBOARD of the frame's edge an intake's side arm bolts on: the outer chassis plate's
+ * thickness plus a clearance. `scene/renderRobots.ts` draws it as `BB_INTAKE_ARM_INSET`; `sim3d/`
+ * may not import `scene/` (the physics chunk must not drag `three` in), so the number is spelled
+ * here for the physics and the RENDER lane asserts the two agree.
+ */
+const BB_RAMP_ARM_INSET = 0.22 + 0.06;
+/** a ramp rail's own y off the mouth's centreline, for a mouth of half-width `half` (in): just
+ *  inboard of the side arm, `scene/renderRobots.ts`'s `railY`. */
+export function bbRampRailY(half: number): number {
+  return half - BB_RAMP_ARM_INSET - INTAKE_RAIL_T - 0.15;
+}
 
 /** how far short of the peanut supports' own inner edge the ramp's lip stops (in). APPROX — the
  * supports' hulls start at z 0.35, i.e. at lip height, so this is a real hardware clearance and
@@ -1488,6 +1532,14 @@ export const BB_RAMP_L = (BB_RAMP_OUT + BB_RAMP_PIVOT_BACK) / dcos(BB_RAMP_ANGLE
 export const BB_RAMP_TIP_Z = BB_RAMP_PIVOT_Z - BB_RAMP_L * dsin(BB_RAMP_ANGLE);
 
 /**
+ * HOW FAR PAST THE TIP LINE THE RAMP REACHES ON ITS WAY DOWN (in): its lip swings on a circle round a pivot 4.5 in up, so it is
+ * furthest out level with that, 1.35 in past where it lands. R105 holds "at all times", so THIS is what the size of a
+ * robot is judged by (`bbEnvelopeReach`), not `BB_RAMP_OUT`: a Trowel was 23.5 in long with its ramp down and 24.9 as it fell.
+ */
+export const BB_RAMP_SWING_OUT =
+  Math.sqrt((BB_RAMP_OUT + BB_RAMP_PIVOT_BACK) ** 2 + (BB_RAMP_PIVOT_Z - BB_RAMP_FLOOR_Z) ** 2) - BB_RAMP_PIVOT_BACK;
+
+/**
  * ⚠️ **THE RAMP AS A NECTAR BAR** (owner, 2026-11-01: "If someone has a flower ramp, it should be
  * able to double as a nectar bar. It may need another button for control in that case."). The
  * height the bar's lowest edge stands at: midway between a POLLEN's 2.8 in and a NECTAR's 3.6, so
@@ -1525,7 +1577,7 @@ export const BB_RAMP_DEPLOY_S = 0.3;
  *  (`ImportTuning.rampDeployS`). Every reader of the swing (the sim, the 3D jam guard, both
  *  renderers) asks this, so the drawn ramp and the credited one stay one ramp. */
 export function bbRampDeployS(spec: RobotSpec): number {
-  const t = spec.imported?.tune?.rampDeployS;
+  const t = tuneOf(spec)?.rampDeployS;
   return t !== undefined ? t : BB_RAMP_DEPLOY_S;
 }
 /** how deep a fixed body may press a SETTLED ramp vertically before it folds (in) — the 3D jam
@@ -1647,41 +1699,24 @@ export function bbArchetypeWallExtra(kind: BbIntakeKind): number {
 }
 
 /**
- * THE BOX TUBE — a vertical two-stage box-tube slide at the frame rail, on a small pivot, with a
- * wrist and a claw on top (owner, 2026-09-22: "Offset boxtube still looks extremely weird").
+ * THE BOX TUBE: a vertical two-stage slide bolted down through the upper deck, with an arm on top that turns
+ * and reaches level (owner, 2026-12-26: "every component looks like they belong in that place and nothing is
+ * hanging over the edge (especially the turrets and the boxtube)").
  *
- * WHAT THE REAL PART IS. The OFFSET™ Box Tube Slide Kit is a "2-stage" slide: THREE nested
- * aluminium tubes of about the same length (300 mm outer stage, 885 mm extended — published),
- * running on bearing blocks at each stage's mouth and pulled out by a string (or belt) spool at
- * the base. On an FTC robot that has to put an element into a goal 21 in up, it stands at the
- * robot's edge, rises, and a wrist-mounted claw at the top swings the element over the goal.
+ * WHAT THE REAL PART IS. The OFFSET(tm) Box Tube Slide Kit is a "2-stage" slide: THREE nested aluminium tubes
+ * of about the same length, running on bearing blocks at each stage's mouth and pulled out by a string.
  *
- * WHAT IT REPLACED, AND WHY EACH PIECE WAS WRONG (measured off the shipped build, Pollinator):
- *  1. The arm did not deploy where drivers use it. A robot flush on a FLOWER foot got 19% of its
- *     extension at 17° of pitch and stayed there: the deploy cap's bisection assumed its safe set
- *     was an interval and the parked pose itself failed the radius test by rounding. 3,550 of
- *     28,928 in-reach poses stalled; the RENDER lane's tip check read the uncapped solve, so it
- *     never saw the drawn arm.
- *  2. The outer tube (a flat "cradle") stayed on the deck while the four inner stages rotated
- *     out of its mouth — telescoping tubes that bend 90° at a joint. Their tails swung below the
- *     pivot, into the deck.
- *  3. Five sections tapering 1.5 → 0.5 in read as a car antenna, with nothing at the tip.
- *  4. Stowed, the cradle ran 2.3 in into a centre turret's ring bearing and base plate, and its
- *     pivot sat inside the end bar the front/back marks added, so from behind it was invisible.
- *  5. Nothing drove the pivot or the stages, and the tip parked BESIDE the flower, not over it.
+ *  · THE MAST stands on the low deck, inside the closed body, and comes up through the top panel in a flange
+ *    and a clamp block (`bbTubeBase`, `deck.ts`, says where). It is bolted at both and does not lean. It used
+ *    to lean about a pivot at the frame rail, with the body cut away round it and nothing holding its top.
+ *  · What drives it (the string, its spool, the motor) is in the body, out of sight.
+ *  · THE ARM is level, on a servo on top of the last stage. FOLDED it lies along the deck, over the rail. OUT,
+ *    it turns to the FLOWER and its two slides take the claw to the bore, however far that is.
  *
- * THE MECHANISM NOW, in the TOWER FRAME (`bbBoxTubeFrame`: u outward toward the placement point,
- * v = u turned +90°, z up, origin on the pivot axle under the mast):
- *  · two PIVOT PLATES flank the base tube and carry the axle; outside one plate is the pivot
- *    PULLEY (its belt runs down through the deck to a motor under it), outside the other the
- *    string SPOOL. The whole slide leans about the axle — only a few degrees, `bbBoxTubePose`;
- *  · three tubes `BB_BOX_TUBE_SECTIONS`, nested, each `sectionLen` long, sliding along the axis;
- *  · on top of the last stage a WRIST (a servo block, kept level) and a CLAW on a short arm: it
- *    hangs folded beside the mast when stowed and swings out level over the FLOWER's top bore
- *    when deployed, with the claw centre on the bore to 1e-9.
- * The pose is solved per frame against the flower `bbFlowerInReach` names, and the sim is not
- * involved: placement is still a proximity action. The stowed tower IS a collider
- * (`bbBoxTubeEnvelopes`), like a turret head, because it stands 7 in above the deck.
+ * THE TOWER FRAME (`bbBoxTubeFrame`): u outward, v = u turned +90 degrees, z up, the origin on the mast's axis
+ * at its foot. The pose is solved per frame against the flower `bbFlowerInReach` names, and the sim is not
+ * involved: placement is a proximity action. The folded tower over the deck IS a collider
+ * (`bbBoxTubeEnvelopes`), like a turret head.
  */
 export const BB_BOX_TUBE_SECTIONS = [1.2, 0.95, 0.7] as const;
 /** wall (in): 1.2 − 2 × 0.125 = 0.95 is the next section's outside, so the nest closes. */
@@ -1689,59 +1724,43 @@ export const BB_BOX_TUBE_WALL = 0.125;
 /** how much of each moving stage stays inside the one outboard of it at full extension (in):
  * one bearing block. APPROX. */
 export const BB_BOX_TUBE_STAGE_OVERLAP = 0.9;
-/** how far the base tube runs below the pivot axle (in) — the axle goes through its foot. */
-export const BB_BOX_TUBE_BASE_BELOW = 0.45;
-/** the mast axis inside the frame rail, per axis the mount touches (in): an EDGE mount's 0.7
- * leaves the 1.2 base tube 0.1 inside the rail; a CORNER mount's tower is turned 45° and needs
- * 1.25 for its plates and spool to stay inside both rails. */
-export const BB_BOX_TUBE_INSET = 0.7;
-export const BB_BOX_TUBE_CORNER_INSET = 1.25;
-/** the pivot bracket (in): plate thickness, the gap between the base tube and a plate, the
- * plates' extent along u, and how far above the axle they stop. APPROX, sized as FTC plate. */
-export const BB_BOX_TUBE_PLATE_T = 0.125;
-export const BB_BOX_TUBE_PLATE_GAP = 0.06;
-export const BB_BOX_TUBE_PLATE_U0 = -0.85;
-export const BB_BOX_TUBE_PLATE_U1 = 0.55;
-export const BB_BOX_TUBE_PLATE_ABOVE = 0.55;
-/** the pivot pulley and the string spool, one outside each plate (in). */
-export const BB_BOX_TUBE_DRUM_R = 0.5;
-export const BB_BOX_TUBE_DRUM_T = 0.25;
+/** the flange on the top panel and the clamp block on it (in): the clamp's half-width, and their heights */
+export const BB_BOX_TUBE_FLANGE_H = 0.16;
+export const BB_BOX_TUBE_CLAMP_HALF = 0.8;
+export const BB_BOX_TUBE_CLAMP_H = 0.62;
 /** the last stage's top face stops this far above the FLOWER's top plate (in). */
 export const BB_BOX_TUBE_TIP_CLEAR = 0.6;
-/** the wrist (in): hinge height above the tip, the servo block's top above the tip, and the
- * hinge's offset from the mast axis — which is what lets the folded claw hang BESIDE the mast. */
+/** the arm's middle and the servo block's top, above the tip, and the block's half-width (in) */
 export const BB_BOX_TUBE_WRIST_H = 0.3;
-export const BB_BOX_TUBE_WRIST_TOP = 0.45;
-export const BB_BOX_TUBE_WRIST_E = 0.85;
-/** the servo block's half-width on the mast axis, how far out the yoke that carries the hinge
- * reaches, and the folded claw's half-width across its own hanging direction (in) */
+export const BB_BOX_TUBE_WRIST_TOP = 0.5;
 export const BB_BOX_TUBE_WRIST_HALF = 0.45;
-export const BB_BOX_TUBE_YOKE_OUT = 1.0;
-export const BB_BOX_TUBE_CLAW_HALF = 0.4;
 /** how far a bearing block stands proud of the tube it caps (in) */
 export const BB_BOX_TUBE_COLLAR = 0.05;
-/** mast axis → claw centre, horizontal, when deployed (in). It has to be at least the flower's
- * widest top-plate radius (`BB_FLOWER_OUTER_MAX` 3.113) plus half the top stage plus air, or the
- * mast itself passes through the plate: 3.113 + 0.35 + 0.34. */
+/** mast axis → claw centre with the arm's slides in (in). The mast is never nearer a FLOWER's bore than
+ * `BB_TUBE_INSET` + `BB_PLACE_REACH`, 4.28: the frame round it stops at the flower's foot. */
 export const BB_BOX_TUBE_CLAW_REACH = 3.8;
-/** the claw arm's section (thickness in the swing plane, width along the hinge axis), where
- * the palm sits short of the claw centre, and the two jaws (in, rad). The jaws open to ±1.39 —
- * a POLLEN at its equator — so they stay inside the 2.086-in bore radius over the flower. */
-export const BB_BOX_TUBE_ARM_T = 0.25;
-export const BB_BOX_TUBE_ARM_W = 0.5;
+/** the arm's three sections, width by height, each sliding in the last, and what stays in at full reach (in) */
+export const BB_BOX_TUBE_ARM = [[0.5, 0.28], [0.36, 0.22], [0.24, 0.12]] as const;
+export const BB_BOX_TUBE_ARM_OVERLAP = 0.3;
+/** where the palm sits short of the claw centre, and the two jaws (in, rad). The jaws open to ±1.39,
+ * a POLLEN at its equator, so they stay inside the 2.086-in bore radius over the flower. */
 export const BB_BOX_TUBE_PALM_BACK = 1.0;
 export const BB_BOX_TUBE_JAW_L = 1.7;
 export const BB_BOX_TUBE_JAW_ROOT = 0.3;
 export const BB_BOX_TUBE_JAW_T = 0.12;
 export const BB_BOX_TUBE_JAW_H = 0.3;
 export const BB_BOX_TUBE_JAW_OPEN = (40 * Math.PI) / 180;
+/** the folded arm: its half-width, and how far its jaws reach from the mast's axis (in) */
+export const BB_BOX_TUBE_CLAW_HALF = 0.45;
+export const BB_BOX_TUBE_CLAW_OUT = BB_BOX_TUBE_CLAW_REACH - BB_BOX_TUBE_PALM_BACK + BB_BOX_TUBE_JAW_L;
+/** ...and the air under it, over the deck (in) */
+export const BB_BOX_TUBE_STOW_GAP = 0.5;
 /** clear air the drawn mechanism keeps from the flower's real solid over the whole deploy, as
- * the RENDER lane binds it (in). Measured 0.394 at the shipped constants. */
+ * the RENDER lane binds it (in). */
 export const BB_BOX_TUBE_FLOWER_GAP = 0.25;
 
 /** seconds for the whole deploy, RENDERER only (no sim travel). APPROX. It was 0.12 (owner:
- * "way too quickly … in a violent way"), then 0.40 for a pitch-and-extend; the sequence now also
- * swings and turns a claw, so 0.45. Every phase is a smoothstep (`bbBoxTubePhases`). */
+ * "way too quickly … in a violent way"). Every phase is a smoothstep (`bbBoxTubePhases`). */
 export const BB_BOX_TUBE_EXTEND_S = 0.45;
 /** retraction as a fraction of the deploy time. APPROX. */
 export const BB_BOX_TUBE_RETRACT_F = 0.8;
@@ -1750,8 +1769,7 @@ export const BB_BOX_TUBE_RETRACT_F = 0.8;
 export const BB_BOX_TUBE_SLEW = 3.0;
 export const BB_BOX_TUBE_EXT_SLEW = 60;
 
-/** the tower's frame in the robot frame. `s` is where the folded claw hangs (a unit vector along
- * a rail, so it stays inside the frame at a corner too). */
+/** the tower's frame in the robot frame. `s` is where the folded arm lies (a unit vector). */
 export interface BbBoxTubeFrame {
   outer: { x: number; y: number };
   ux: number;
@@ -1760,178 +1778,138 @@ export interface BbBoxTubeFrame {
   vy: number;
   sx: number;
   sy: number;
-  corner: boolean;
   /** horizontal distance from the mast axis to the placement point */
   placeDist: number;
+  /** the deck it comes up through, above the tiles */
+  deckZ: number;
 }
 
 /**
- * THE TOWER'S FRAME for a mount. The mast axis is inset from the rail per axis the mount
- * touches; `u` aims at the placement point `place` (`bbPlacePointLocal`), which is `MOUNT_DIR`
- * on an edge and close to the diagonal at a corner.
+ * THE TOWER'S FRAME for a mount: square with the chassis, `u` out over the rail it is nearest (a front or rear
+ * one at a corner).
  */
-export function bbBoxTubeFrame(
-  spec: Pick<RobotSpec, 'length' | 'width'> & Partial<Pick<RobotSpec, 'imported'>>,
-  mount: BbMountPos,
-  place: { x: number; y: number } | null,
-): BbBoxTubeFrame {
+export function bbBoxTubeFrame(spec: Pick<RobotSpec, 'length' | 'width'> & Partial<RobotSpec>, mount: BbMountPos, place: { x: number; y: number } | null): BbBoxTubeFrame {
   const pos: BbMountPos = mount === 'center' ? 'front' : mount;
-  // an IMPORT's tower stands where the sim's placer ray leaves its HULL (`importPlaceExit` — the
-  // point `bbImportPlacePoint` reaches `BB_PLACE_REACH` beyond), not on its bounding box, whose
-  // corner cell a chamfered hull does not even contain
-  const o = spec.imported ? importPlaceExit(spec.imported, MOUNT_DIR[pos]) : mountOrigin(spec, pos);
   const d = MOUNT_DIR[pos];
-  const corner = Math.abs(d.x) > 1e-9 && Math.abs(d.y) > 1e-9;
-  const ins = corner ? BB_BOX_TUBE_CORNER_INSET : BB_BOX_TUBE_INSET;
-  const outer = { x: o.x - Math.sign(d.x) * ins, y: o.y - Math.sign(d.y) * ins };
-  let ux = d.x;
-  let uy = d.y;
-  let placeDist = 0;
-  if (place) {
-    placeDist = hyp(place.x - outer.x, place.y - outer.y);
-    if (placeDist > 1e-6) {
-      ux = (place.x - outer.x) / placeDist;
-      uy = (place.y - outer.y) / placeDist;
-    }
-  }
-  // the folded claw hangs along +v on an edge; at a corner, along the front/back rail toward the
-  // robot's centre line (either v would leave the frame within an inch)
-  const sx = corner ? 0 : -uy;
-  const sy = corner ? -Math.sign(d.y) : ux;
-  return { outer, ux, uy, vx: -uy, vy: ux, sx, sy, corner, placeDist };
-}
-
-/**
- * THE STAGE TABLE. The tip's height is fixed (`BB_FLOWER_TOP_Z + BB_BOX_TUBE_TIP_CLEAR`); how far
- * it sits along `u` from the pivot is `bbBoxTubePose`'s `s`, and over the in-reach disc (the ring
- * within `BB_PLACE_TOL` of the placement point, `reach` out along `u`) that is between
- * `reach − TOL − CLAW_REACH` and `reach + TOL − √(CLAW_REACH² − TOL²)`. The longest arm those ask
- * for sizes three equal tubes: tip = n·len − BASE_BELOW − (n − 1)·overlap.
- */
-export function bbBoxTubeStages(reach: number): {
-  sectionLen: number;
-  travel: number;
-  moving: number;
-  full: number;
-  /** the retracted tip's distance from the pivot, and the stowed tower's top above the tiles */
-  retracted: number;
-  stowTop: number;
-} {
-  const n = BB_BOX_TUBE_SECTIONS.length;
-  const tol = BB_PLACE_TOL;
-  const lw = BB_BOX_TUBE_CLAW_REACH;
-  const sHi = reach + tol - Math.sqrt(lw * lw - tol * tol);
-  const sLo = reach - tol - lw;
-  const dz = BB_FLOWER_TOP_Z + BB_BOX_TUBE_TIP_CLEAR - BB_BOX_TUBE_Z;
-  const lenMax = hyp(Math.max(Math.abs(sHi), Math.abs(sLo)), dz);
-  const sectionLen = (lenMax + BB_BOX_TUBE_BASE_BELOW + (n - 1) * BB_BOX_TUBE_STAGE_OVERLAP) / n;
-  const travel = sectionLen - BB_BOX_TUBE_STAGE_OVERLAP;
-  const retracted = sectionLen - BB_BOX_TUBE_BASE_BELOW;
+  const [ux, uy] = Math.abs(d.x) > 1e-9 ? [Math.sign(d.x), 0] : [0, Math.sign(d.y)];
+  let base: { x: number; y: number; sx: number; sy: number };
+  if (spec.imported) {
+    // an IMPORT's tower stands in from where the sim's placer ray leaves its HULL (`importPlaceExit`, the
+    // point `bbImportPlacePoint` reaches `BB_PLACE_REACH` beyond), not from its bounding box, whose corner
+    // cell a chamfered hull does not even contain
+    const o = importPlaceExit(spec.imported, d);
+    const corner = Math.abs(d.x) > 1e-9 && Math.abs(d.y) > 1e-9;
+    base = { x: o.x - Math.sign(d.x) * BB_TUBE_INSET, y: o.y - Math.sign(d.y) * BB_TUBE_INSET, sx: corner ? 0 : -uy, sy: corner ? -Math.sign(d.y) : ux };
+  } else base = bbTubeBase(spec, pos);
+  const body = spec.imported || (!spec.bbMech && spec.scoreMode === undefined) ? null : bbUpperBody(spec as RobotSpec);
   return {
-    sectionLen,
-    travel,
-    moving: n - 1,
-    full: (n - 1) * travel,
-    retracted,
-    stowTop: BB_BOX_TUBE_Z + retracted + BB_BOX_TUBE_WRIST_TOP,
+    outer: { x: base.x, y: base.y },
+    ux,
+    uy,
+    vx: -uy,
+    vy: ux,
+    sx: base.sx,
+    sy: base.sy,
+    placeDist: place ? hyp(place.x - base.x, place.y - base.y) : 0,
+    deckZ: body ? body.z1 : BB_DECK_Z,
   };
 }
 
 /**
- * THE DEPLOYED POSE for one target — the ONE solve the 3D arm, the 2D sprite and the RENDER lane
- * all read. Everything is in the ROBOT frame: `bore` is the flower's top-bore centre, `nrm` its
- * inward wall normal, `zOff` the chassis' own height off the tiles.
+ * THE STAGE TABLE. The tip goes to one height (`BB_FLOWER_TOP_Z + BB_BOX_TUBE_TIP_CLEAR`), so three equal
+ * tubes are sized to reach it, or longer where the folded arm on top would lie in a tall robot's deck. The
+ * arm's slides cover the in-reach disc: the ring within `BB_PLACE_TOL` of the placement point.
+ */
+export function bbBoxTubeStages(frame: Pick<BbBoxTubeFrame, 'placeDist' | 'deckZ'>): {
+  sectionLen: number;
+  /** how far each moving stage goes, and how many there are */
+  travel: number;
+  moving: number;
+  /** how far each of the arm's two slides goes */
+  armTravel: number;
+  /** the stowed tower's top above the tiles */
+  stowTop: number;
+} {
+  const n = BB_BOX_TUBE_SECTIONS.length;
+  const dz = BB_FLOWER_TOP_Z + BB_BOX_TUBE_TIP_CLEAR - BB_BOX_TUBE_Z;
+  const sectionLen = Math.max((dz + (n - 1) * BB_BOX_TUBE_STAGE_OVERLAP) / n, frame.deckZ + BB_BOX_TUBE_STOW_GAP - BB_BOX_TUBE_Z);
+  return {
+    sectionLen,
+    travel: sectionLen - BB_BOX_TUBE_STAGE_OVERLAP,
+    moving: n - 1,
+    armTravel: Math.max(0, frame.placeDist + BB_PLACE_TOL - BB_BOX_TUBE_CLAW_REACH) / (BB_BOX_TUBE_ARM.length - 1),
+    stowTop: BB_BOX_TUBE_Z + sectionLen + BB_BOX_TUBE_WRIST_TOP,
+  };
+}
+
+/** what a Box Tube is posed to: each stage's extension, each arm slide's, the claw's bearing, and the bearing
+ *  it turns through on the way */
+export interface BbTubePose {
+  ext: number;
+  arm: number;
+  psi: number;
+  psiSwing: number;
+}
+/**
+ * THE DEPLOYED POSE for one target, the ONE solve the 3D arm, the 2D sprite and the RENDER lane all read.
+ * Everything is in the ROBOT frame: `bore` is the flower's top-bore centre, `nrm` its inward wall normal,
+ * `zOff` the chassis' own height off the tiles.
  *
- * The claw centre has to land on the bore at `CLAW_REACH` from the mast axis, so the tip sits at
- * `s = a − √(CLAW_REACH² − b²)` along `u` (a, b: the bore in the tower frame) and the mast leans
- * to put it there — back over its own robot when the robot is flush, out when it is not.
- * `psi` is the claw's bearing; `psiSwing` is the plane it swings up in, 90° off the bore line on
- * the FIELD side (`nrm`), so the last move is a level turn in from the field side — never a
- * swing down through the top plate, and never past the flower's wall-side backstop.
+ * The mast stands still, so the claw's bearing and the arm's reach are the bore's own. `psiSwing` is 90 degrees
+ * off that on the FIELD side (`nrm`): the arm turns out over the field first, and in over the flower from
+ * there, never past its wall-side backstop.
  */
 export function bbBoxTubePose(
   frame: BbBoxTubeFrame,
-  stages: { sectionLen: number; travel: number; moving: number; retracted: number },
+  stages: { sectionLen: number; travel: number; moving: number; armTravel: number },
   bore: { x: number; y: number },
   nrm: { x: number; y: number },
   zOff = 0,
-): { a: number; b: number; s: number; lean: number; ext: number; psi: number; psiSwing: number; claw: { x: number; y: number } } {
+): BbTubePose {
   const dx = bore.x - frame.outer.x;
   const dy = bore.y - frame.outer.y;
-  const a = dx * frame.ux + dy * frame.uy;
-  const b = dx * frame.vx + dy * frame.vy;
-  const lw = BB_BOX_TUBE_CLAW_REACH;
-  const sWant = a - Math.sqrt(Math.max(0, lw * lw - b * b));
-  const dz = BB_FLOWER_TOP_Z + BB_BOX_TUBE_TIP_CLEAR - (BB_BOX_TUBE_Z + zOff);
-  const lean = datan2(dz, sWant);
-  // CLAMPED to what the stages have, so no stage ever leaves its parent — a pose the sizing did
-  // not anticipate falls short instead of coming apart
-  const ext = clamp((hyp(sWant, dz) - stages.retracted) / stages.moving, 0, stages.travel);
-  const s = (stages.retracted + stages.moving * ext) * dcos(lean);
-  const tx = frame.outer.x + s * frame.ux;
-  const ty = frame.outer.y + s * frame.uy;
-  const psi = datan2(bore.y - ty, bore.x - tx);
+  const psi = datan2(dy, dx);
   const side = -dsin(psi) * nrm.x + dcos(psi) * nrm.y >= 0 ? 1 : -1;
   return {
-    a,
-    b,
-    s,
-    lean,
-    ext,
+    // CLAMPED to what the slides have, so nothing ever leaves its parent
+    ext: clamp((BB_FLOWER_TOP_Z + BB_BOX_TUBE_TIP_CLEAR - BB_BOX_TUBE_Z - zOff - stages.sectionLen) / stages.moving, 0, stages.travel),
+    arm: clamp((hyp(dx, dy) - BB_BOX_TUBE_CLAW_REACH) / (BB_BOX_TUBE_ARM.length - 1), 0, stages.armTravel),
     psi,
     psiSwing: psi + side * (Math.PI / 2),
-    claw: { x: tx + lw * dcos(psi), y: ty + lw * dsin(psi) },
   };
 }
 
 /**
  * THE DEPLOY SEQUENCE, as one ease `e` in [0, 1] (the renderer's, 0.45 s). Retraction runs the
  * same map backwards. Each phase is a smoothstep, so every joint starts and stops at zero rate:
- *   lean     0.00–0.30   the slide tilts off vertical to its pose
- *   turn     0.05–0.25   the folded claw turns, still hanging, to its swing plane
- *   extend   0.10–0.65   both stages run out
- *   swing    0.65–0.82   the claw swings up level, and the jaws open
- *   reach    0.82–1.00   a level turn over the bore
- * The order is MEASURED against the flower solid: swinging toward the bore dips the arm into the
- * top plate on every pose, and turning a hanging claw while it passes the plate clips its corner.
+ *   extend   0.00–0.60   the mast runs up, the arm still folded over the rail
+ *   turn     0.55–0.80   over everything on the robot, it turns out over the field
+ *   reach    0.80–1.00   in over the flower, its slides running out and the jaws opening
  */
-export function bbBoxTubePhases(e: number): { lean: number; turn: number; extend: number; swing: number; reach: number } {
+export function bbBoxTubePhases(e: number): { extend: number; turn: number; reach: number } {
   const sm = (x: number): number => {
     const t = x <= 0 ? 0 : x >= 1 ? 1 : x;
     return t * t * (3 - 2 * t);
   };
-  return {
-    lean: sm(e / 0.3),
-    turn: sm((e - 0.05) / 0.2),
-    extend: sm((e - 0.1) / 0.55),
-    swing: sm((e - 0.65) / 0.17),
-    reach: sm((e - 0.82) / 0.18),
-  };
+  return { extend: sm(e / 0.6), turn: sm((e - 0.55) / 0.25), reach: sm((e - 0.8) / 0.2) };
 }
 
-/** the joint values at ease `e` for a solved pose: lean (from horizontal along u), per-stage
- * extension, claw bearing (robot frame), swing (0 hanging, π/2 level) and jaw opening. */
-export function bbBoxTubeJoints(
-  frame: BbBoxTubeFrame,
-  pose: { lean: number; ext: number; psi: number; psiSwing: number },
-  e: number,
-): { lean: number; ext: number; psi: number; swing: number; jaw: number } {
+/** the joint values at ease `e` for a solved pose: per-stage extension, the arm's, its bearing (robot frame)
+ * and the jaws' opening. */
+export function bbBoxTubeJoints(frame: BbBoxTubeFrame, pose: BbTubePose, e: number): { ext: number; arm: number; psi: number; jaw: number } {
   const q = bbBoxTubePhases(e);
   const stow = datan2(frame.sy, frame.sx);
-  const toSwing = wrapAngle(pose.psiSwing - stow);
-  const inward = wrapAngle(pose.psi - pose.psiSwing);
   return {
-    lean: Math.PI / 2 + q.lean * (pose.lean - Math.PI / 2),
     ext: q.extend * pose.ext,
-    psi: stow + q.turn * toSwing + q.reach * inward,
-    swing: q.swing * (Math.PI / 2),
-    jaw: q.swing * BB_BOX_TUBE_JAW_OPEN,
+    arm: q.reach * pose.arm,
+    psi: stow + q.turn * wrapAngle(pose.psiSwing - stow) + q.reach * wrapAngle(pose.psi - pose.psiSwing),
+    jaw: q.reach * BB_BOX_TUBE_JAW_OPEN,
   };
 }
 
-/** a rectangle in the TOWER frame: [u0, u1] × [v0, v1] × [z0, z1], z relative to the axle. */
+/** a rectangle in the TOWER frame: [u0, u1] × [v0, v1] × [z0, z1], z relative to the mast's foot. */
 export interface BbTowerBox {
-  what: 'mast' | 'plate' | 'drum' | 'claw';
+  what: 'mast' | 'flange' | 'claw';
   u0: number;
   u1: number;
   v0: number;
@@ -1941,57 +1919,23 @@ export interface BbTowerBox {
 }
 
 /**
- * THE STOWED TOWER, as boxes in its own frame — what the 2D sprite fills, what the 3D meshes are
- * built to, and what the collider is the bounding box of. The claw box is the folded claw
- * hanging along `s`, which the caller turns into the tower frame (it is along a RAIL, not
- * necessarily along v).
+ * THE STOWED TOWER, as boxes in its own frame: what the 2D sprite fills, what the 3D meshes are
+ * built to, and what the collider is the bounding box of.
  */
-export function bbBoxTubeStowedBoxes(frame: BbBoxTubeFrame, stages: { retracted: number }): BbTowerBox[] {
-  const h0 = BB_BOX_TUBE_SECTIONS[0] / 2;
-  const deck = BB_DECK_Z - BB_BOX_TUBE_Z;
-  const pIn = h0 + BB_BOX_TUBE_PLATE_GAP;
-  const pOut = pIn + BB_BOX_TUBE_PLATE_T;
-  const top = BB_BOX_TUBE_PLATE_ABOVE;
-  const out: BbTowerBox[] = [
-    // the base tube and the bearing block round its mouth
-    {
-      what: 'mast',
-      u0: -h0 - BB_BOX_TUBE_COLLAR,
-      u1: h0 + BB_BOX_TUBE_COLLAR,
-      v0: -h0 - BB_BOX_TUBE_COLLAR,
-      v1: h0 + BB_BOX_TUBE_COLLAR,
-      z0: -BB_BOX_TUBE_BASE_BELOW,
-      z1: stages.retracted + BB_BOX_TUBE_WRIST_TOP,
-    },
-  ];
-  for (const sg of [1, -1] as const) {
-    const a = sg * pIn;
-    const b = sg * pOut;
-    out.push({ what: 'plate', u0: BB_BOX_TUBE_PLATE_U0, u1: BB_BOX_TUBE_PLATE_U1, v0: Math.min(a, b), v1: Math.max(a, b), z0: deck, z1: top });
-    const c = sg * (pOut + BB_BOX_TUBE_DRUM_T);
-    out.push({ what: 'drum', u0: -BB_BOX_TUBE_DRUM_R, u1: BB_BOX_TUBE_DRUM_R, v0: Math.min(b, c), v1: Math.max(b, c), z0: -BB_BOX_TUBE_DRUM_R, z1: BB_BOX_TUBE_DRUM_R });
-  }
-  // the folded claw: arm + closed jaws hanging from the hinge, `WRIST_E` out along s
-  const hinge = stages.retracted + BB_BOX_TUBE_WRIST_H;
-  const hangLen = BB_BOX_TUBE_CLAW_REACH - BB_BOX_TUBE_WRIST_E - BB_BOX_TUBE_PALM_BACK + BB_BOX_TUBE_JAW_L;
+export function bbBoxTubeStowedBoxes(frame: BbBoxTubeFrame, stages: { sectionLen: number }): BbTowerBox[] {
+  const h = BB_BOX_TUBE_SECTIONS[0] / 2 + BB_BOX_TUBE_COLLAR;
+  const deck = frame.deckZ - BB_BOX_TUBE_Z;
+  const top = stages.sectionLen + BB_BOX_TUBE_WRIST_TOP;
   const su = frame.sx * frame.ux + frame.sy * frame.uy;
   const sv = frame.sx * frame.vx + frame.sy * frame.vy;
-  // in the hanging claw's own frame: along s from the servo block out past the arm and the jaws,
-  // across it the yoke's cheeks and the closed jaws
-  const tb = BB_BOX_TUBE_CLAW_HALF;
-  const out1 = Math.max(BB_BOX_TUBE_YOKE_OUT, BB_BOX_TUBE_WRIST_E + Math.max(BB_BOX_TUBE_ARM_T, BB_BOX_TUBE_JAW_H) / 2);
-  const corners: [number, number][] = [];
-  for (const da of [BB_BOX_TUBE_WRIST_HALF, out1]) for (const db of [-tb, tb]) corners.push([da * su - db * sv, da * sv + db * su]);
-  out.push({
-    what: 'claw',
-    u0: Math.min(...corners.map((c) => c[0])),
-    u1: Math.max(...corners.map((c) => c[0])),
-    v0: Math.min(...corners.map((c) => c[1])),
-    v1: Math.max(...corners.map((c) => c[1])),
-    z0: hinge - hangLen,
-    z1: stages.retracted + BB_BOX_TUBE_WRIST_TOP,
-  });
-  return out;
+  const [c, w, k] = [BB_BOX_TUBE_CLAW_OUT, BB_BOX_TUBE_CLAW_HALF, BB_BOX_TUBE_WRIST_HALF];
+  const along = (a: number): [number, number] => (a > 0.5 ? [k, c] : a < -0.5 ? [-c, -k] : [-w, w]);
+  const [[u0, u1], [v0, v1]] = [along(su), along(sv)];
+  return [
+    { what: 'mast', u0: -h, u1: h, v0: -h, v1: h, z0: 0, z1: top },
+    { what: 'flange', u0: -BB_TUBE_FLANGE, u1: BB_TUBE_FLANGE, v0: -BB_TUBE_FLANGE, v1: BB_TUBE_FLANGE, z0: deck, z1: deck + BB_BOX_TUBE_CLAMP_H },
+    { what: 'claw', u0, u1, v0, v1, z0: stages.sectionLen + BB_BOX_TUBE_WRIST_H - Math.max(BB_BOX_TUBE_ARM[0][1], BB_BOX_TUBE_JAW_H) / 2, z1: top },
+  ];
 }
 
 /** a tower box turned into the ROBOT frame, as its axis-aligned bounding rectangle, with z on
@@ -2029,44 +1973,33 @@ export function bbLiftPlaceLocal(spec: RobotSpec): { x: number; y: number } | nu
   const front = spec.length / 2 + (im === 'front' || im === 'frontback' ? reach : 0);
   const rear = spec.length / 2 + (im === 'back' || im === 'frontback' ? reach : 0);
   const half = spec.width / 2 + (im === 'side' ? reach : 0);
-  const o = mountOrigin(spec, lift.mount);
+  // straight out from the mast, along an edge
+  const o = bbTubeBase(spec, lift.mount);
   const x = d.x > 0 ? front : d.x < 0 ? -rear : o.x;
   const y = d.y > 0 ? half : d.y < 0 ? -half : o.y;
   return { x: x + d.x * BB_PLACE_REACH, y: y + d.y * BB_PLACE_REACH };
 }
 
 /**
- * THE STOWED TOWER AS COLLIDERS — two boxes, like a dumper's: the BASE (plates, pulley, spool,
- * the foot of the mast) from the deck to the plate tops, and the COLUMN (the mast and the folded
- * claw beside it) from there to the wrist. Each is the robot-frame bounding box of the drawn
- * boxes it covers; at a corner the tower is turned 45° and the box is generous by the difference.
- * The DEPLOYED part above the stowed top is a drawn part outside the collider — it only exists
- * while the robot is parked on a flower, the dumper mid-throw's bargain.
+ * THE STOWED TOWER AS COLLIDERS, over the deck: its flange and clamp, the MAST above them, and the folded ARM.
+ * Below the deck it is inside the upper body's own box. The DEPLOYED part above the stowed top is a drawn part
+ * outside the collider: it only exists while the robot is parked on a flower, the dumper mid-throw's bargain.
  */
 export function bbBoxTubeEnvelopes(spec: RobotSpec, heightIn: number): BbMechEnvelope[] {
   const lift = bbLiftOf(spec);
   if (!lift) return [];
   const frame = bbBoxTubeFrame(spec, lift.mount, bbLiftPlaceLocal(spec));
-  const stages = bbBoxTubeStages(frame.placeDist);
-  const boxes = bbBoxTubeStowedBoxes(frame, stages).map((b) => bbTowerBoxRobot(frame, b));
-  const plateTop = BB_BOX_TUBE_Z + BB_BOX_TUBE_PLATE_ABOVE;
-  const union = (list: typeof boxes): { cx: number; cy: number; hx: number; hy: number } => {
-    const x0 = Math.min(...list.map((b) => b.x0));
-    const x1 = Math.max(...list.map((b) => b.x1));
-    const y0 = Math.min(...list.map((b) => b.y0));
-    const y1 = Math.max(...list.map((b) => b.y1));
-    return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, hx: (x1 - x0) / 2, hy: (y1 - y0) / 2 };
-  };
-  const base = boxes.filter((b) => b.z0 < plateTop - 1e-9);
-  const column = boxes.filter((b) => b.z1 > plateTop + 1e-9);
-  const top = Math.min(heightIn, Math.max(...column.map((b) => b.z1)));
-  // ⚠️ BOTH ARE `narrow`: a POLLEN dropped on the stowed tower BALANCED on its 1.3-in top at
-  // z 11.68 for as long as a match lasts, as a square box it is a shelf to `groundRoll3d`
+  const [mast, flange, claw] = bbBoxTubeStowedBoxes(frame, bbBoxTubeStages(frame)).map((b) => bbTowerBoxRobot(frame, b));
+  const box = (b: typeof mast): { cx: number; cy: number; hx: number; hy: number } => ({ cx: (b.x0 + b.x1) / 2, cy: (b.y0 + b.y1) / 2, hx: (b.x1 - b.x0) / 2, hy: (b.y1 - b.y0) / 2 });
+  // ⚠️ ALL ARE `narrow`: a POLLEN dropped on the stowed tower BALANCED on its 1.3-in top for as long as a
+  // match lasts, as a square box it is a shelf to `groundRoll3d`
   return [
-    { what: 'liftBase', ...union(base), top: Math.min(heightIn, plateTop), narrow: true },
-    { what: 'liftColumn', ...union(column), bottom: plateTop, top, narrow: true },
+    { what: 'liftBase', ...box(flange), bottom: frame.deckZ, top: Math.min(heightIn, flange.z1), narrow: true },
+    { what: 'liftColumn', ...box(mast), bottom: frame.deckZ, top: Math.min(heightIn, mast.z1), narrow: true },
+    { what: 'liftArm', ...box(claw), bottom: claw.z0, top: Math.min(heightIn, claw.z1), narrow: true },
   ];
 }
+
 /**
  * A DUMPER'S RANGE (owner, 2026-09-13) — how far from the cell it is dumping into a dumper can
  * throw from, measured horizontally from each element's release point on the dumper's edge to
@@ -2117,6 +2050,9 @@ export const BB_HOOD_MAX_DEG = 85;
 export const BB_FIXED_HOOD_MIN_DEG = 30;
 export const BB_FIXED_HOOD_MAX_DEG = 80;
 export const BB_FIXED_HOOD_DEFAULT_DEG = 68;
+/** ...and the same travel in radians, where a hood that solves its own angle stops (`bbFixedSolution`) */
+export const BB_FIXED_PITCH_MIN = (BB_FIXED_HOOD_MIN_DEG * Math.PI) / 180;
+export const BB_FIXED_PITCH_MAX = (BB_FIXED_HOOD_MAX_DEG * Math.PI) / 180;
 /** the kit launcher: one 96-mm wheel on a 1:1 motor at 1250 ticks/s (28 PPR ⇒ 2679 rpm). The feed
  * is a continuous windmill whose rate is not published; 0.3 s an element is APPROX. */
 export const BB_FIXED_FLY_DEFAULT: FlywheelSpec = { mode: 'fixed', rpm: [2679], wheelMm: 96, feedS: 0.3 };
@@ -2379,11 +2315,9 @@ export const BB_FEED_WALL_T = 0.25;
  */
 export const BB_DECK_Z = 4.6;
 
-/** the Box Tube's PIVOT AXLE height (in) — the tower leans about it, and `bbBoxTubeStages`
- * sizes the slide against the FLOWER's 21.404-in top plate from it. 0.7 over the deck puts the
- * base tube's foot 0.25 clear of the deck and keeps the stowed tower under `BB3_HEIGHT_MIN` on
- * every build (the RENDER lane measures it). */
-export const BB_BOX_TUBE_Z = BB_DECK_Z + 0.7;
+/** the Box Tube's FOOT (in): it stands on the low deck, and `bbBoxTubeStages` sizes the slide against the
+ * FLOWER's 21.404-in top plate from it. */
+export const BB_BOX_TUBE_Z = BB_DECK_Z;
 
 /** the slew ring the turret stands on, and the turret plate on top of it (in). A real turret is a
  * toothed ring bearing with a plate bolted to its inner race; APPROX both, sized as ordinary FTC
@@ -2626,6 +2560,21 @@ export function bbHead(which: 0 | 1): BbHeadDims {
   return which === 1 ? BB_HEAD_NECTAR : BB_HEAD_POLLEN;
 }
 
+/**
+ * WHERE A TOPSPIN HEAD'S WHEEL STANDS, turret frame: `x` ahead of the feed's axis, `z` over the tiles. The wheel is over
+ * the element and does not move; an element coming up the axis bends forward over a corner `BB_TOP_TURN` in from it, meets
+ * the wheel `BB_TOP_ENTRY` round from straight under it, and is carried round between the wheel and a guide to where the
+ * guide ends, which is what tilts (Polaris 2026 and Talos 25070 both build it so).
+ */
+export const BB_TOP_ENTRY = (33 * Math.PI) / 180;
+export const bbTopTurn = (H: BbHeadDims): number => H.elemR + 0.12;
+export const BB_TOP_RISE = 0.1;
+const [TOP_SIN, TOP_COS] = [dsin(BB_TOP_ENTRY), dcos(BB_TOP_ENTRY)];
+export const bbTopWheelAt = (H: BbHeadDims): { x: number; z: number } => ({
+  x: bbTopTurn(H) * (1 - TOP_SIN) - H.pathR * TOP_SIN,
+  z: BB_TURRET_PLATE_TOP_Z + BB_TOP_RISE + bbTopTurn(H) * TOP_COS + H.pathR * TOP_COS,
+});
+
 /** the POLLEN head's channel, in inches — the 2D sprite's, and the one number the rest of the
  * app means when it says "the launcher's plate gap". The 3D scene reads `BbHeadDims.plateGap`
  * per head instead, because a NECTAR channel is 0.8 in wider. */
@@ -2699,14 +2648,13 @@ export const BB_EXPANSION = BB_PRISM - ROBOT_MAX_SIZE; // 6" past the starting c
  * Chassis size range (in), BOTH axes — the range BIOBUZZ itself wants.
  *
  * The CEILING is R102's 18" starting cube (owner, 2026-09-24: it was 17, "a working inch for the
- * bumper", which no rule asks for). The FLOORS are DECODE's per-intake floors, because there is
- * no BIOBUZZ rule to argue a different one from: V1 sets robot size CEILINGS (R102, R105) and no
- * minimum, and its start rule (G304) is a set of pose clauses rather than a start zone a small
- * chassis would have to fill. The floors are APPROX.
+ * bumper", which no rule asks for). The FLOOR is 10 x 10 on every drivetrain and
+ * intake (owner, 2026-10-10): V1 sets robot size CEILINGS (R102, R105) and no minimum, and its start
+ * rule (G304) is a set of pose clauses rather than a start zone a small chassis would have to fill.
  */
-export const BB_MIN_LENGTH = 13.5;
+export const BB_MIN_LENGTH = 10;
 export const BB_MAX_LENGTH = ROBOT_MAX_SIZE;
-export const BB_MIN_WIDTH = 14.5;
+export const BB_MIN_WIDTH = 10;
 export const BB_MAX_WIDTH = ROBOT_MAX_SIZE;
 
 /**
@@ -2720,11 +2668,11 @@ export const BB_MAX_WIDTH = ROBOT_MAX_SIZE;
  *      • front / back → one reach off the LENGTH
  *      • front+back   → TWO reaches off the LENGTH (a sweeper on each end)
  *      • side         → TWO reaches off the WIDTH (a sweeper on each flank)
- *    THE BOX TUBE COUNTS TOO. Its placement point (`bbPlacePointLocal`) sits `BB_PLACE_REACH`
- *    past the footprint along the tube's mount direction, and the tube is the structure that
- *    reaches it, so it occupies that much of the envelope: an END mount off the length, a
- *    FLANK mount off the width, and a CORNER mount its diagonal's component off BOTH. It used
- *    to be left out, which let the builder offer a maxed chassis whose tube poked past R105.
+ *    THE BOX TUBE COUNTS TOO, by the claw's drawn reach (`BB_TUBE_OUT`): an END mount off the
+ *    length, a FLANK mount off the width, a CORNER mount off BOTH. So do side rollers and a
+ *    lowered FLOWER ramp (`bbEnvelopeReach`), and a turret's swing (`legal.ts`).
+ *    R102 COUNTS TOO, since 2026-12-28: the ceiling is the biggest chassis that STARTS inside
+ *    18 x 18 with its intake folded and its launcher where it is (`bbFitCeil`, `legal.ts`).
  *    NOT floored to the minimum on purpose: when the deployed sweepers leave nothing legal
  *    the max drops BELOW the min, and `bbMountFits` is what reports that combination as
  *    impossible. Flooring here would instead hand back a robot that overruns the prism.
@@ -2747,8 +2695,8 @@ export const BB_MAX_WIDTH = ROBOT_MAX_SIZE;
  * raw length and width across to `coerceBiobuzzSpec`, so this is the only size clamp a BIOBUZZ
  * spec meets, and the builder never offers a size the coercer refuses.
  *
- * ⚠️ THE PRISM-DERIVED MAXIMUMS ARE FLOORED TO `BB_SIZE_STEP`. A corner Box Tube reaches
- * `BB_PLACE_REACH · √½` (1.669…) along each axis, so `18 − reach` is 16.331227996399747, and the
+ * ⚠️ THE PRISM-DERIVED MAXIMUMS ARE FLOORED TO `BB_SIZE_STEP`. A corner Box Tube's reach was taken as
+ * `BB_PLACE_REACH · √½` (1.669…) along each axis, so `18 − reach` was 16.331227996399747, and the
  * coercer clamped a chassis to exactly that, which the builder printed as a 15-digit width
  * (owner report, 2026-09-13). Flooring keeps the limit inside the prism, keeps coercion
  * idempotent, lands every clamped size on the slider's own grid, and re-coerces a robot already
@@ -2760,28 +2708,45 @@ export function bbSizeLimits(spec: RobotSpec): {
   minWidth: number;
   maxWidth: number;
 } {
+  const limits = bbPrismLimits(spec);
+  if (spec.imported) return limits;
+  // ...and no smaller than some placing of its launcher and Box Tube fits on
+  const floor = bbFitFloor(spec, { length: limits.minLength, width: limits.minWidth });
+  // ...and no bigger than it is legal at (`legal.ts`)
+  const ceil = bbFitCeil(spec, { length: limits.maxLength, width: limits.maxWidth });
+  return { minLength: floor.length, minWidth: floor.width, maxLength: ceil.length, maxWidth: ceil.width };
+}
+/** ...the prism's own half of it: what R105 leaves, whatever the chassis has to carry */
+export function bbPrismLimits(spec: RobotSpec): { minLength: number; maxLength: number; minWidth: number; maxWidth: number } {
   return bbEnvelope(spec).limits;
 }
+/** the size dials' step for this build (in) */
+export function bbSizeGrid(spec: Pick<RobotSpec, 'sandbox'>): number {
+  return spec.sandbox ? SANDBOX_LIMITS.size.step : BB_SIZE_STEP;
+}
+
+/** how far past the chassis the Box Tube's claw reaches with the arm out at a flower (in), over an edge and over
+ * each edge of a corner. Drawn and measured: the jaws close round the bore, past the placement point itself */
+export const BB_TUBE_OUT = { edge: 2.85, corner: 2.9 } as const;
 
 /**
- * How far past the CHASSIS box this build's deployed structure reaches along each chassis
- * axis, in total over both ends of that axis (in): sweepers plus the Box Tube. The one
- * description of "what R105 has to contain besides the frame", shared by `bbSizeLimits` and
- * the smoke lane, so the envelope and the check against it cannot measure different robots.
+ * HOW FAR PAST THE CHASSIS EACH SIDE OF THIS BUILD REACHES WITH EVERYTHING OUT (in): its intake, side rollers and
+ * all, the FLOWER ramp on its way down, and the Box Tube's arm. The one description of "what R105 has to contain besides the
+ * frame", shared by the size limits and `legal.ts`, which adds a turret's swing to it.
  */
-export function bbEnvelopeReach(spec: RobotSpec): { length: number; width: number } {
-  const reach = INTAKE_PRESETS[spec.intake].reach;
-  const mount = bbIntakeMountOf(spec);
-  const ends = mount === 'front' || mount === 'back' ? 1 : mount === 'frontback' ? 2 : 0;
-  const flanks = mount === 'side' ? 2 : 0;
+export function bbEnvelopeReach(spec: RobotSpec): Record<BbEdge, number> {
+  const out: Record<BbEdge, number> = { front: 0, back: 0, left: 0, right: 0 };
+  const reach = bbIntakeReach(spec) + bbArchetypeWallExtra(bbIntakeKindOf(spec));
+  const ramp = bbRampMouth(spec);
+  for (const e of bbIntakeEdges(bbIntakeMountOf(spec))) out[e] = reach + (e === ramp ? BB_RAMP_SWING_OUT : 0);
   const lift = bbLiftOf(spec);
-  // `Math.abs` of the exact unit vector: 1 on the axis an edge mount points along, 0 on the
-  // other, and SQRT1_2 on both for a corner, which is where a diagonal tube's tip actually is.
-  const tube = lift ? MOUNT_DIR[lift.mount] : { x: 0, y: 0 };
-  return {
-    length: ends * reach + Math.abs(tube.x) * BB_PLACE_REACH,
-    width: flanks * reach + Math.abs(tube.y) * BB_PLACE_REACH,
-  };
+  if (lift) {
+    const d = MOUNT_DIR[lift.mount];
+    const far = d.x && d.y ? BB_TUBE_OUT.corner : BB_TUBE_OUT.edge;
+    if (d.x) out[d.x > 0 ? 'front' : 'back'] = Math.max(out[d.x > 0 ? 'front' : 'back'], far);
+    if (d.y) out[d.y > 0 ? 'left' : 'right'] = Math.max(out[d.y > 0 ? 'left' : 'right'], far);
+  }
+  return out;
 }
 
 /** the Frame sliders' step (in) — and the grid a size LIMIT derived from the prism is floored to
@@ -2811,8 +2776,8 @@ function floorToSizeStep(v: number): number {
  * legal range, because every limit `bbSizeLimits` reports is already on this grid (smoke asserts
  * that separately) and the caller re-clamps anyway.
  */
-export function bbSnapSize(v: number): number {
-  return Math.round(v / BB_SIZE_STEP) * BB_SIZE_STEP;
+export function bbSnapSize(v: number, step: number = BB_SIZE_STEP): number {
+  return Math.round(v / step) * step;
 }
 
 /** the resolved envelope: the slider limits (the width range read off `spec.length`), which
@@ -2824,11 +2789,12 @@ function bbEnvelope(spec: RobotSpec): {
   lengthLong: boolean;
   prismFits: boolean;
 } {
-  const ext = bbEnvelopeReach(spec);
-  // the shared per-intake / per-drivetrain FLOORS only — their ceilings are DECODE's in-cube
-  // intake rule, which a deploying sweeper does not answer to (see `bbSizeLimits`)
-  const minLength = Math.max(BB_MIN_LENGTH, lengthLimits(spec.intake).min);
-  const minWidth = Math.max(BB_MIN_WIDTH, widthLimits(spec.intake, spec.drivetrain).min);
+  const far = bbEnvelopeReach(spec);
+  const ext = { length: far.front + far.back, width: far.left + far.right };
+  // BIOBUZZ's own floor only (owner: 10 x 10 robots): DECODE's per-intake and swerve floors house a
+  // funnel and corner modules that this game's sweeper does not have
+  const minLength = spec.sandbox ? SANDBOX_LIMITS.size.min : BB_MIN_LENGTH;
+  const minWidth = spec.sandbox ? SANDBOX_LIMITS.size.min : BB_MIN_WIDTH;
   const candidate = (lengthLong: boolean) => {
     const capL = lengthLong ? BB_PRISM : BB_PRISM_NARROW;
     const capW = lengthLong ? BB_PRISM_NARROW : BB_PRISM;
@@ -2883,7 +2849,8 @@ function bbEnvelope(spec: RobotSpec): {
 export function bbMountFits(spec: RobotSpec, mount: BbIntakeMount): boolean {
   const e = bbEnvelope({ ...spec, intakeMount: mount });
   const l = e.limits;
-  return e.prismFits && l.maxLength >= l.minLength && l.maxWidth >= l.minWidth;
+  // ...and its launcher and Box Tube have somewhere to stand beside it, on some chassis
+  return e.prismFits && l.maxLength >= l.minLength && l.maxWidth >= l.minWidth && bbFitBuild({ ...spec, intakeMount: mount }) !== null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3037,6 +3004,19 @@ export const BB_MASS_DUMPER = 3.5;
 /** a FIXED launcher (lb): a turret's flywheel, hood, motor and plates with no slew ring and no yaw
  * motor, plus its feeder. APPROX. */
 export const BB_MASS_FIXED = 3.5;
+/**
+ * ONE HEAD FOR BOTH ELEMENTS (lb): what a `turret` or a `fixed` launcher weighs on top of itself on a robot that
+ * takes POLLEN and NECTAR (owner, 2026-12-27: "Nectar+pollen single turret usually reuqires a lot more complex
+ * shooter that can handle both so there needs to be a weight penalty"). A 3.8 in throat that still grips a
+ * 2.75 in ball needs a wider wheel stack, a hood that follows it and a second, softer set of rollers.
+ *
+ * WHY 3. A double turret on the same feed only gains time: it empties a mixed hopper of four in 2 beats where
+ * one head takes 4, 0.15 s, and nothing on four of one kind. It pays for it in deck. At 0 the single was better
+ * at everything; at `BB_MASS_TURRET2` the double would weigh the same and be faster. At 3 the single is half a
+ * pound lighter and fits a smaller chassis, and the double shoots a mixed load sooner. A dumper throws its whole
+ * bucket whatever is in it, so it pays nothing. APPROX.
+ */
+export const BB_MASS_TWO_SIZE = 3;
 /** a BOX TUBE (lb): the three nested tubes (`BB_BOX_TUBE_SECTIONS`), the pivot plates, the
  * spool, the wrist servo and the claw. Offset lists its 2-stage Box Tube Slide Kit at about
  * 475 g (1.05 lb, 275 g of it moving); the wrist and claw take it to 1.5 (owner, 2026-09-24:
@@ -3063,7 +3043,14 @@ export const BB_MASS_BOX_TUBE = 1.5;
  * own floor, so a 19.5-lb floor put 23 off the grid and a 23.5-lb seed sat under a thumb at 24. */
 export const BB_MASS_STEP = 0.5;
 
+/** what this build's one head weighs extra for shooting both elements (`BB_MASS_TWO_SIZE`), 0 where it does not */
+export function bbTwoSizeMass(spec: RobotSpec): number {
+  return !spec.sandbox && bbLauncherOf(spec, BB_HOOD_DEFAULT_DEG).kind !== 'twinturret' && bbHeadSize(spec, 0) ? BB_MASS_TWO_SIZE : 0;
+}
+
 export function bbMassLimits(spec: RobotSpec): { min: number; max: number } {
+  // a SANDBOX robot is weighed, not priced
+  if (spec.sandbox) return { min: SANDBOX_LIMITS.massLb.min, max: SANDBOX_LIMITS.massLb.max };
   const launcher = bbLauncherOf(spec, BB_HOOD_DEFAULT_DEG);
   const mount = bbIntakeMountOf(spec);
   const edges = mount === 'frontback' || mount === 'side' ? 2 : 1;
@@ -3072,6 +3059,7 @@ export function bbMassLimits(spec: RobotSpec): { min: number; max: number } {
     edges * BB_MASS_SWEEPER_EDGE +
     (launcher.kind === 'dumper' ? BB_MASS_DUMPER : launcher.kind === 'fixed' ? BB_MASS_FIXED : BB_MASS_TURRET) +
     (launcher.kind === 'twinturret' ? BB_MASS_TURRET2 : 0) +
+    bbTwoSizeMass(spec) +
     (bbLiftOf(spec) ? BB_MASS_BOX_TUBE : 0);
   const max = DRIVETRAIN_LIMITS[spec.drivetrain]?.maxMass ?? DRIVETRAIN_LIMITS.mecanum.maxMass;
   return { min: Math.min(Math.round(raw * 100) / 100, max), max };
@@ -3195,7 +3183,7 @@ export function bbAnchorName(index: number, alliance: Alliance = 'blue'): string
   if (!p) return '-';
   const wall =
     alliance === 'blue' || p.wall === 'side' ? p.wall : p.wall === 'rear' ? 'audience' : 'rear';
-  return `${bbRoleLabel(bbAnchorCat(index), alliance)} · ${wall.toUpperCase()} WALL`;
+  return `${bbRoleLabel(bbAnchorCat(index), alliance)}, ${wall} wall`;
 }
 
 /** a field point, optionally with a heading (radians). What `bbMirror` maps. */
@@ -3253,49 +3241,18 @@ const BB_PRESET_ASSISTS: AssistConfig = {
 };
 
 /**
- * BIOBUZZ ARCHETYPE DEMOS — four builds a player would actually pick, between them covering
- * every launcher, both kinds of intake mount, a Box Tube, and — with the StarterBot's tank —
- * all five drivetrains, including the only one with two rpm sets to pick between.
+ * THE DEFAULT ROBOT, and nothing else: `coerce.ts` builds `BB_DEFAULT_SPEC` from `BB_PRESETS[0]`. The robots
+ * a player picks from are `BB_PRESET_LIST` (`presets.ts`), whose Pollinator is this one tuned further.
  *
- * DEMOS, and they say so. The one real kit robot (the StarterBot) is defined in `presets.ts`
- * and leads the builder's list; these follow it.
+ * ⚠️ IT MUST BE A LITERAL WITH NO `bbMech` CONTAINER, and changing it re-pins a great deal. `coerce.ts` is a
+ * leaf of the spawn chokepoint, so the default robot is whatever this literal migrates to.
  *
- * ⚠️ `BB_PRESETS[0]` MUST BE A LITERAL WITH NO `bbMech` CONTAINER. `coerce.ts` builds
- * `BB_DEFAULT_SPEC` from it and is a leaf of the spawn chokepoint, so the default robot is
- * whatever this first literal migrates to — which is why the Pollinator's Box Tube is attached
- * at the display boundary instead (`BB_DEMO_LIFT`, `presets.ts`): a launcher migrates from the
- * flat `scoreMode`/`shooterMount` mirror, a tube has no such path. Skimmer carries no container
- * either — a double turret's NECTAR-turret cell resolves from the POLLEN turret's
- * (`bbResolveMount2`), so `shooterMount: 'right'` alone coerces to a right + left pair.
- *
- * ── THE MASSES ARE DECLARED, NOT FLOORED ────────────────────────────────────
- * `bbMassLimits` says what a build has to weigh AT LEAST; these say what one like it really
- * does, which is a different number and a more useful one — four cards all sitting on their own
- * floor would tell a player nothing about the tradeoff between them. Each is its own floor plus
- * a whole number of pounds, so it is a position the mass slider can return to.
- *
- * ── THE RPMs ARE PER DRIVETRAIN ─────────────────────────────────────────────
- * `driveRpm` is normalised to a 104 mm reference wheel (`presets.ts` carries the conversion) and
- * each drivetrain has its own envelope (`rpmLimits`): tank tops out at 560 and swerve at 500,
- * both torque-biased, against 600 for the two roller drives. Every value below sits inside its
- * own range and matches the build's job — the Forager is geared for push, the Skimmer for a
- * wall-to-wall strafe. BUTTERFLY is the one that needs `tankRpm` as well: it carries two
- * independently geared wheel sets and `coerceSpec` writes that field for that drivetrain and
- * STRIPS it otherwise, so a card that declared one on any other drivetrain would not be a
- * coercer fixed point and would never highlight as selected.
- *
- * All numbers stay inside the coercer's ranges, so applying a card is a no-op through the
- * coercer and the card highlights as selected — smoke asserts this.
+ * All numbers stay inside the coercer's ranges.
  */
 const BB_PRESET_BUILDS: readonly RobotSpec[] = [
   {
-    // THE DEFAULT, and the build that plays the whole game: a centre turret scores the HIVE from
-    // anywhere on the field while the Box Tube (`BB_DEMO_LIFT`) fills a FLOWER, which is the one
-    // thing nothing launched can ever do. A front sweeper feeds both. Mecanum because an
-    // all-rounder wants to strafe up to a FLOWER without giving up its heading and without
-    // paying for swerve, and 435 rpm because this robot spends the match crossing the field
-    // rather than winning a shove.
-    //   mass: 19.5 lb of hardware, built properly, is 24.5.
+    // a front sweeper, a centre turret and mecanum: 19.5 lb of hardware, built properly, is 24.5. No height,
+    // so it is the default (`BB3_HEIGHT_DEFAULT`); so is every spec built on this one.
     name: 'Pollinator', teamName: 'Turret and Box Tube · the hive and the flowers', teamNumber: 0,
     length: 15, width: 17, intake: 'sloped', massLb: 24.5, drivetrain: 'mecanum',
     driveRpm: 435, flywheelInertia: 0, canSort: false,
@@ -3303,65 +3260,14 @@ const BB_PRESET_BUILDS: readonly RobotSpec[] = [
     intakeMount: 'front', shooterMount: 'center',
     assists: BB_PRESET_ASSISTS,
   },
-  {
-    // the heavy collector: FRONT+BACK sweepers fill the hopper driving in either direction and a
-    // FRONT dumper unloads without ever reversing into range, so the cycle has no turn and no
-    // backing up in it. BUTTERFLY because that is the one drivetrain with two gearings to pick
-    // between — 420 on the mecanum set to cross the field, 300 on the traction set to hold a
-    // lane — and this is the only card heavy enough for the second half of that to mean
-    // anything. The hopper is capped at 4 for every build, so what this offers is the cycle
-    // SHAPE and the weight behind it; it carries NECTAR too.
-    //   mass: the heaviest card on purpose. Weight costs cycles in this sim and buys a shove,
-    //   which is the trade the card exists to offer.
-    //
-    // ⚠️ IT REPLACED A REAR-DUMPER TANK CALLED "HAULER" (2026-09-22), which was the weakest
-    // card on the list by a distance — MEASURED at 25.8 against the StarterBot's 43.0, and the
-    // StarterBot is the same drivetrain and archetype at 18 lb. It also carried Chain
-    // Reaction's Hauler card verbatim, name and team line both. This build scores 63.6 over
-    // eight seeds, the second best on the list.
-    name: 'Forager', teamName: 'Dumper · sweeps both ends, shifts to push', teamNumber: 0,
-    length: 15, width: 17, intake: 'sloped', massLb: 30.5, drivetrain: 'butterfly',
-    driveRpm: 420, tankRpm: 300, flywheelInertia: 0, canSort: false,
-    scoreMode: 'dumper',
-    intakeMount: 'frontback', shooterMount: 'front',
-    assists: BB_PRESET_ASSISTS,
-  },
-  {
-    // fast wall-runner: an x-drive strafes as fast as it drives, and a DOUBLE turret aims both
-    // of its turrets itself — POLLEN out of the right flank, NECTAR out of the left — so it
-    // scores either element on the move without ever turning. The two cells are partners
-    // (grid distance 2), which is what a double turret requires.
-    //   mass: two whole flywheel assemblies, and it shows.
-    name: 'Skimmer', teamName: 'Double turret · both elements on the strafe', teamNumber: 0,
-    length: 15, width: 16, intake: 'sloped', massLb: 27.5, drivetrain: 'xdrive',
-    driveRpm: 520, flywheelInertia: 0, canSort: false,
-    scoreMode: 'twinturret',
-    intakeMount: 'front', shooterMount: 'right',
-    assists: BB_PRESET_ASSISTS,
-  },
-  {
-    // the HIVE specialist, and the one build that earns a swerve: a turret aims itself, so the
-    // chassis never has to face anything — which is what lets this one carry FRONT AND BACK
-    // sweepers and collect driving in either direction, never turning round at either end of a
-    // cycle. A single turret feeds POLLEN only and it carries no tube: it does one half of the
-    // game, at the highest rate on the list.
-    //   mass: four steering modules and two sweeper assemblies is a genuinely heavy chassis.
-    name: 'Sniper', teamName: 'Single turret · collect driving either way', teamNumber: 0,
-    length: 15, width: 17, intake: 'sloped', massLb: 26.5, drivetrain: 'swerve',
-    driveRpm: 480, flywheelInertia: 0, canSort: false,
-    scoreMode: 'turret',
-    intakeMount: 'frontback', shooterMount: 'center',
-    assists: BB_PRESET_ASSISTS,
-  },
 ] as const;
 
 /**
- * The shipped builds, with MASS and HOPPER derived rather than typed out.
+ * The build above, with MASS and HOPPER derived rather than typed out.
  *
  * Both are FUNCTIONS of the build — the mass floor of a drivetrain × mechanism, and
  * the capacity of a footprint × archetype × mount — so a hard-coded number would quietly stop
- * being "the minimum" / "the maximum" the moment any of those constants moved, and a preset
- * whose value the coercer then clamps is a card that stops highlighting as selected.
+ * being "the minimum" / "the maximum" the moment any of those constants moved.
  */
 export const BB_PRESETS: readonly RobotSpec[] = BB_PRESET_BUILDS.map((s) => ({
   ...s,
@@ -3380,33 +3286,29 @@ export { BB_DEFAULT_INTAKE_MOUNT };
 // ones); this is the first place BIOBUZZ names the VERTICAL one.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** `RobotSpec.heightIn` floor (in) — well under any real build; a robot has to be tall enough
- * to hold a drivetrain and a hopper at all. */
-export const BB3_HEIGHT_MIN = 12;
+/** `RobotSpec.heightIn` floor (in): the dumper, the tallest launcher (12.85 on the low deck), with
+ * enough under it for an upper body (`bbBodyLift` 1.15). */
+export const BB3_HEIGHT_MIN = 14;
+/** the floor before `SIM_PATCH` 17: a replay's from then, and still an IMPORT's, whose height is its CAD's */
+export const BB3_HEIGHT_MIN_PRE17 = 12;
 /**
  * `RobotSpec.heightIn` default (in) when absent.
  *
- * ⚠️ **14, NOT 18** (owner, 2026-09-18, off the 3D robot playtest: "robot is way too tall for no
- * apparent reason"). 18 was chosen as "a plausible mid-size chassis" before anything drew a robot
- * in three dimensions, and it happens to be R102's stow cube — but nothing a preset build CARRIES
- * needs it. The drivetrain is `BB_DECK_Z` 4.6 in, a dumper releases at `BB_LAUNCH_Z0` = 10 and a
- * turret between 7.55 and 9.63 depending on its elevation (`bbMuzzleLocal`, the hood rebuild of
- * 2026-09-19 — a turret's release came DOWN, so nothing here got tighter), and the tallest
- * mechanism geometry on any preset tops out around 12.1 in. 14 clears the
- * whole shooter with an inch or two of air, stays legal at stow (`BB3_STOW_MAX` is 18, so a
- * default build still folds inside the cube by construction) and still drives under the HIVE
- * (`BB_HIVE_BOTTOM_Z` 31.98). It is the 3D COLLIDER height for a spec that names none, so it
- * matters to the sim, not to the picture — which is why it is a number here and not a mast.
+ * The height is BUILT (`bbBodyLift`): the drawn robot, its 3D solids and its release all follow it, so
+ * this is what a spec that names none looks like and shoots from. 16 is a mid-size FTC robot: 4.65 in
+ * of upper body under a turret, still inside R102's 18-in starting cube and well under the HIVE
+ * (`BB_HIVE_BOTTOM_Z` 31.98). It was 14 while the height was only a cap on the solids.
  */
-export const BB3_HEIGHT_DEFAULT = 14;
+export const BB3_HEIGHT_DEFAULT = 16;
+/** the default before `SIM_PATCH` 17, which a replay from then still reads (`RobotSpec.bbLowDeck`) */
+export const BB3_HEIGHT_DEFAULT_PRE17 = 14;
 /**
  * `RobotSpec.heightIn` ceiling (in), the robot's TOTAL height — the builder's slider and the
  * coercer both stop here, so they can never disagree.
  *
  * ⚠️ **18, NOT R105.A's 29** (owner, 2026-09-24: "height should not go up that high … total can
- * be like 18 inches"). The manual allows 29 in fully expanded, but no mechanism here stands
- * above the dumper's 12.85, so a 29-in dial described a robot nobody could see. 18 is also
- * R102's starting cube (`BB3_STOW_MAX`), so the builder no longer offers a stow height.
+ * be like 18 inches"). The manual allows 29 in fully expanded. 18 is also
+ * R102's starting cube (`BB3_STOW_MAX`), so the builder offers no stow height.
  */
 export const BB3_HEIGHT_MAX = 18;
 
@@ -3539,6 +3441,13 @@ export const BB3_HIVE_SHED_REGION_Y = 22.5;
  * where a contact with another loose element up there is not a support (`groundRoll3d`'s PAIR
  * note). Above any legal robot (29, R105.A) and below the HIVE's lowest structure (30.652). */
 export const BB3_HIVE_SHED_MIN_Z = 30;
+
+/** a robot asked for nothing stays put unless one tick's push gets it past these (in/s, summed over the
+ * two axes, and rad/s): what tyres on foam hold it against (`step3dImpl.ts`, stage 8a'; `SIM_PATCH` 18).
+ * 0.4 in/s in a tick is 24 in/s², a sixteenth of its weight, and the tiles grip about as hard as it
+ * weighs. The spin is the same speed at a robot's corner. */
+export const BB3_PARK_V = 0.4;
+export const BB3_PARK_SPIN = 0.04;
 
 /** perimeter wall collider height (in) — APPROX, tall enough that nothing legal on this field
  * clears it (R105.A lets a robot stand 29 in). */
@@ -3736,7 +3645,7 @@ export const BB3_IMPORT_FOOT_H = 0.5;
 // five drivetrains, the height slider's whole range, the chassis size envelope) — see
 // `scratch/drawnheight.ts` / `scratch/mechenv.ts`. The RENDER lane re-measures them against
 // `buildRobotGroup` and fails if the picture moves, which is the same bargain
-// `BB_PLATE_T_DUP` makes in `sim3d/bodies.ts`: `sim3d/` may not import `scene/`, so the
+// `BB_RAMP_ARM_INSET` makes above: `sim3d/` may not import `scene/`, so the
 // agreement is a CHECK rather than an import.
 //
 // ⚠️ **`heightIn` IS A CAP NOW, NOT AN EXTRUSION** — see `bbMechEnvelopes` below.
@@ -3760,14 +3669,15 @@ export const BB3_IMPORT_FOOT_H = 0.5;
 export const BB3_CHASSIS_TOP_Z = 5.3;
 
 /** the drawn top of a POLLEN turret head, and the radius it sweeps about its own ring centre.
- * MEASURED 11.315 / 5.038 over all nine mounts and the whole chassis-size envelope — the head is
- * built from `BB_FLYWHEEL_R` and the hood constants, so neither figure scales with the chassis. */
-export const BB3_TURRET_TOP_Z = 11.35;
-export const BB3_TURRET_R = 5.05;
+ * MEASURED 11.175 / 4.154 over every shot style, tier and hood angle — the head is
+ * built from `BB_FLYWHEEL_R` and the hood constants, so neither figure scales with the chassis. (A sandbox
+ * topspin wheel stands higher: `docs/area/biobuzz.md`, "Outside the sim's head cylinder".) */
+export const BB3_TURRET_TOP_Z = 11.2;
+export const BB3_TURRET_R = 4.17;
 /** the same pair for a DOUBLE turret's second head, which is built to the NECTAR dimension set
- * (`bbTurretFor`) and is therefore taller and wider. MEASURED 12.115 / 5.558. */
-export const BB3_NECTAR_TURRET_TOP_Z = 12.15;
-export const BB3_NECTAR_TURRET_R = 5.6;
+ * (`bbTurretFor`) and is therefore taller and wider. MEASURED 12.037 / 4.640. */
+export const BB3_NECTAR_TURRET_TOP_Z = 12.05;
+export const BB3_NECTAR_TURRET_R = 4.7;
 
 /**
  * THE DUMPER'S DRAWN ENVELOPE, in its own edge frame (`u` outward, `v` lateral). Every number is
@@ -3784,11 +3694,8 @@ export const BB3_NECTAR_TURRET_R = 5.6;
  * the harmless direction, and the one the old prism was also on.
  */
 export const BB3_DUMPER_TOP_Z = 12.85;
-export const BB3_DUMPER_PIVOT_BACK = 8;
-export const BB3_DUMPER_PIVOT_FRAC = 0.8;
 export const BB3_DUMPER_SHAFT_R = 0.34;
 export const BB3_DUMPER_LIP_BACK = 0.4;
-export const BB3_DUMPER_SPAN_FRAC = 0.86;
 export const BB3_DUMPER_WALL_T = 0.14;
 
 /**
@@ -3804,7 +3711,7 @@ export const BB3_DUMPER_WALL_T = 0.14;
  */
 export interface BbMechEnvelope {
   /** the mechanism's own name, for the smoke lanes' own reporting */
-  what: 'turret' | 'nectarTurret' | 'dumper' | 'fixedShooter' | 'liftBase' | 'liftColumn';
+  what: 'upperBody' | 'turret' | 'nectarTurret' | 'dumper' | 'fixedShooter' | 'liftBase' | 'liftColumn' | 'liftArm';
   cx: number;
   cy: number;
   /** a cylinder of this radius about `(cx, cy)`, or `undefined` for the box below */
@@ -3813,8 +3720,8 @@ export interface BbMechEnvelope {
   hy?: number;
   /** the drawn top above the tiles */
   top: number;
-  /** where the solid STARTS above the tiles, when it is not the deck — the Box Tube's column
-   * stands on its own base box (`bbBoxTubeEnvelopes`) */
+  /** where the solid STARTS above the tiles, when it is not the low deck: a launcher stands on the
+   * upper body (`bbUpperDeckZ`), the Box Tube's column on its own base box (`bbBoxTubeEnvelopes`) */
   bottom?: number;
   /** a box too small on top to carry a ball: built ROUNDED (`BB3_LIFT_EDGE_R`), which
    * `groundRoll3d` counts as a NARROW part, so an element that lands on it rolls off rather than
@@ -3833,36 +3740,48 @@ export const BB3_LIFT_EDGE_R = 0.2;
  * that read it are untouched (`bbDeployedHeightIn`/`bbStowHeightIn`/`bbStowLegal` are spec rules
  * and never looked at a collider; `bbHeightNow` still names the height the compound is built to,
  * and the R102 deploy edge still rebuilds on it) and what changes is only WHERE the robot is that
- * tall. It bites exactly once in the whole envelope: a 12-in declared robot with a DUMPER, whose
- * drawn bucket is 12.80.
+ * tall.
  *
- * ⚠️ **THE DIAL PROMISES A HEIGHT THE PICTURE DOES NOT BUILD, AND THE PICTURE WINS.** The drawn
- * robot tops out at 11.31 (turret) / 12.11 (double) / 12.80 (dumper) whatever the slider says —
- * the builder shows the declared height as a DASHED ENVELOPE (`buildHeightEnvelope`,
- * `renderPreview.ts`) precisely because no mesh stands that tall, and the match draws nothing at
- * all. Extruding a declared 29 in over the turret's own footprint would have kept 17 in of
- * invisible column exactly where the owner's report puts it (the A-frame leg's underside crosses
- * 11–14 in right under the hive), so the collider follows the drawing. MEASURED, that is the ONLY
- * behaviour a declared height still had: of 69 fixed colliders, everything a robot can reach
- * above the deck is VERTICAL over it (the walls, the flower columns 4.25…21.25, the hive frame)
- * except the four sloping A-FRAME LEGS and a 0.9-in rim on each flower's top plate — so
- * "declared taller ⇒ stopped sooner" only ever meant "gets less far under the hive", and it was
- * never drawn.
+ * ⚠️ **THE DECLARED HEIGHT IS BUILT.** The launcher stands on the upper body (`bbBodyLift`), so the
+ * drawn robot and these solids both top out at `heightIn`: the upper body over its own footprint up
+ * to `bbUpperDeckZ`, the launcher from there. What a taller robot pays for it is the HIVE's sloping
+ * A-FRAME LEGS, whose underside crosses 11 to 14 in right under the hive: everything else a robot can
+ * reach above the deck is vertical over it (the walls, the flower columns, the hive frame).
  */
 export function bbMechEnvelopes(spec: RobotSpec, heightIn: number): BbMechEnvelope[] {
   // an IMPORTED robot's turret, dumper and tower are in its CAD height bands already
   // (`sim3d/bodies.ts` `import3dShapes`) — a second, archetype-shaped solid would double them
   if (spec.imported) return [];
   const launcher = bbLauncherOf(spec, BB_HOOD_DEFAULT_DEG);
-  const cap = (z: number): number => Math.min(z, heightIn);
+  // the launcher stands on the upper body, its whole height moved up with it. A robot without one (a
+  // replay from before it) starts at the low deck, as `undefined` does
+  const lift = bbBodyLift(spec);
+  const cap = (z: number): number => Math.min(z + lift, heightIn);
+  const bottom = lift > 0 ? bbUpperDeckZ(spec) : undefined;
   const out: BbMechEnvelope[] = [];
+  // THE UPPER BODY, one box from the low deck to the plate the launcher is bolted to. `narrow`: an
+  // element that lands on it rolls off. It is a plate with a launcher on it, not a shelf, and a robot
+  // that carried what fell on it would be CONTROLLING it (G407/G408)
+  const body = bbUpperBody(spec);
+  if (body) {
+    out.push({
+      what: 'upperBody',
+      cx: (body.x0 + body.x1) / 2,
+      cy: (body.y0 + body.y1) / 2,
+      hx: (body.x1 - body.x0) / 2,
+      hy: (body.y1 - body.y0) / 2,
+      bottom: body.z0,
+      top: Math.min(body.z1, heightIn),
+      narrow: true,
+    });
+  }
   if (launcher.kind === 'dumper') {
     const edge = bbShooterEdgeOf({ shooterMount: launcher.mount });
-    const { dist, span } = edgeGeom(spec, edge);
-    const pivot = dist - Math.min(BB3_DUMPER_PIVOT_BACK, dist * BB3_DUMPER_PIVOT_FRAC);
+    const { dist } = edgeGeom(spec, edge);
+    const { pivot, half } = bbDumperStand(spec, edge);
     const u0 = pivot - BB3_DUMPER_SHAFT_R;
     const u1 = dist - BB3_DUMPER_LIP_BACK;
-    const vHalf = span * BB3_DUMPER_SPAN_FRAC + BB3_DUMPER_WALL_T;
+    const vHalf = half + BB3_DUMPER_WALL_T;
     const a = EDGE_ANGLE[edge];
     const uMid = (u0 + u1) / 2;
     const uHalf = (u1 - u0) / 2;
@@ -3874,18 +3793,20 @@ export function bbMechEnvelopes(spec: RobotSpec, heightIn: number): BbMechEnvelo
       hx: end ? uHalf : vHalf,
       hy: end ? vHalf : uHalf,
       top: cap(BB3_DUMPER_TOP_Z),
+      bottom,
     });
     out.push(...bbBoxTubeEnvelopes(spec, heightIn));
     return out;
   }
   const t0 = turretLocal(spec, launcher.mount);
+  const big = bbHeadSize(spec, 0) === 1;
   // a FIXED launcher is the turret's head without its ring, at its edge cell (`turretLocal`), so
   // the turret's own cylinder bounds it at any hood angle
-  out.push({ what: launcher.kind === 'fixed' ? 'fixedShooter' : 'turret', cx: t0.x, cy: t0.y, r: BB3_TURRET_R, top: cap(BB3_TURRET_TOP_Z) });
+  out.push({ what: launcher.kind === 'fixed' ? 'fixedShooter' : 'turret', cx: t0.x, cy: t0.y, r: big ? BB3_NECTAR_TURRET_R : BB3_TURRET_R, top: cap(big ? BB3_NECTAR_TURRET_TOP_Z : BB3_TURRET_TOP_Z), bottom });
   if (launcher.kind === 'twinturret') {
     const m2 = launcher.mount2 ?? bbResolveMount2(launcher.mount, undefined);
     const t1 = turretLocal(spec, m2);
-    out.push({ what: 'nectarTurret', cx: t1.x, cy: t1.y, r: BB3_NECTAR_TURRET_R, top: cap(BB3_NECTAR_TURRET_TOP_Z) });
+    out.push({ what: 'nectarTurret', cx: t1.x, cy: t1.y, r: BB3_NECTAR_TURRET_R, top: cap(BB3_NECTAR_TURRET_TOP_Z), bottom });
   }
   out.push(...bbBoxTubeEnvelopes(spec, heightIn));
   return out;
@@ -4284,11 +4205,11 @@ export const PREDICT_ELEMENT_RADIUS = 36;
 export const PREDICT_ELEMENT_KEEP_SPEED = 12;
 
 /**
- * The budget one FULL reconcile of 40 ticks may cost (ms) — plan §3.10 and §5's Auto decision.
+ * The budget one FULL reconcile of 40 ticks may cost (ms) — plan §3.10.
  *
- * It is a DECISION THRESHOLD, not an assertion: `probeFullReconcileMs` times one real reconcile
- * during the pre-match countdown and Auto picks Full when the measurement lands under this and
- * Light when it does not. 8 ms is a sixth of a 60 Hz frame on the phone the plan sizes against,
+ * A median reconcile over it in a match earns the player one line naming the lighter mode
+ * (`GameController.notePredictionCost`); nothing is switched. `probeFullReconcileMs` is what the
+ * PERF lanes time against it. 8 ms is a sixth of a 60 Hz frame on the phone the plan sizes against,
  * which leaves the rest of the frame for the renderer.
  */
 export const PREDICT_FULL_BUDGET_MS = 8;
@@ -4309,7 +4230,7 @@ export const PREDICT_WORLD_BUDGET_MS = 12;
 export const PREDICT_LIGHT_BUDGET_MS = 1;
 
 /** how many ticks a reconcile re-steps at most — `MAX_PREDICT_LEAD` in `src/game.ts`, named here
- * because both predictors and the Auto probe are sized against it and neither may import the
+ * because both predictors and the PERF probe are sized against it and neither may import the
  * controller (it is DOM-adjacent and Lane C's). */
 export const PREDICT_MAX_TICKS = 40;
 
@@ -4325,6 +4246,44 @@ export const PREDICT_MAX_TICKS = 40;
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * HOW FAR THIS BUILD'S UPPER BODY LIFTS ITS LAUNCHER OVER THE LOW DECK (in).
+ *
+ * Owner, 2026-12-25: "The chassis are not that low and are not just cubes." A real robot's wheel
+ * pods are about 4.6 in tall (`BB_DECK_Z`) and pocketed side plates carry the body, and the shooter
+ * on it, up from there. So the declared height is a real one: the launcher rides up until the drawn
+ * robot is `heightIn` tall, and the space it leaves is the upper body (`bbUpperBody`). The launcher's
+ * own dimension chain does not change; it is moved up whole.
+ *
+ * 0 for an IMPORT (its CAD says) and for a replay recorded before this (`RobotSpec.bbLowDeck`).
+ */
+export function bbBodyLift(spec: RobotSpec): number {
+  if (spec.imported || spec.bbLowDeck) return 0;
+  const kind = bbLauncherOf(spec, BB_HOOD_DEFAULT_DEG).kind;
+  const top = kind === 'dumper' ? BB3_DUMPER_TOP_Z : kind === 'twinturret' || bbHeadSize(spec, 0) ? BB3_NECTAR_TURRET_TOP_Z : BB3_TURRET_TOP_Z;
+  return Math.max(0, bbDeployedHeightIn(spec) - top);
+}
+
+/** the top of the upper body: the plate the launcher is bolted to (in off the tiles) */
+export function bbUpperDeckZ(spec: RobotSpec): number {
+  return BB_DECK_Z + bbBodyLift(spec);
+}
+
+/**
+ * THE UPPER BODY'S FOOTPRINT AND BAND: the pocketed side plates and the top plate that carry the
+ * launcher from the low deck up to `bbUpperDeckZ` (`bbBodyLift`). The collider (`sim3d/bodies.ts`)
+ * and the drawing (`scene/renderKitChassis.ts`) both read this one box. Null on a robot too short to have
+ * one, on an import, and on a replay from before it. A Box Tube comes up through the deck on top of it (`deck.ts`).
+ */
+export function bbUpperBody(spec: RobotSpec): { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number } | null {
+  if (bbBodyLift(spec) < 0.75) return null;
+  return {
+    ...bbBodyPlan(spec),
+    z0: BB_DECK_Z,
+    z1: bbUpperDeckZ(spec),
+  };
+}
+
+/**
  * R102's starting cube, vertical dimension (in) — the height a ROBOT must be inside at the
  * start of the MATCH. `ROBOT_MAX_SIZE` is the same 18 the two horizontal dimensions are capped
  * at (`BB_EXPANSION` is written against it), so this NAMES the vertical one rather than
@@ -4335,7 +4294,7 @@ export const BB3_STOW_MAX = ROBOT_MAX_SIZE;
 /** the height this build stands at once it has DEPLOYED (in) — `heightIn`, with the absent
  * default spelled once. */
 export function bbDeployedHeightIn(spec: RobotSpec): number {
-  return spec.heightIn ?? BB3_HEIGHT_DEFAULT;
+  return spec.heightIn ?? (spec.bbLowDeck ? BB3_HEIGHT_DEFAULT_PRE17 : BB3_HEIGHT_DEFAULT);
 }
 
 /**
@@ -4445,7 +4404,7 @@ export const BB_AI_SLOW_FLOOR = 0.3;
  * — measured, for 140 seconds of one match, with the hopper at 2 and an element 2.5 in from the
  * roller. APPROX.
  */
-export const BB_AI_GRAB_TOL = 0.5;
+export const BB_AI_GRAB_TOL = 0.3;
 
 /**
  * How many DECISIONS a bot ignores an element it has given up on.

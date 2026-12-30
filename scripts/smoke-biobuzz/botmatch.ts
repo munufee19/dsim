@@ -16,6 +16,7 @@
  *           and nothing was fired: standing still to no effect, including waiting on a shot.
  * `maxStuckS` is the longest RUN of stuck windows.
  */
+import { stampReplayRules } from '../../src/sim/replay';
 import type { Physics } from '../../src/games/types';
 import type { Alliance, RobotCommand, RobotSpec, World } from '../../src/types';
 import { SIM_DT } from '../../src/config';
@@ -50,6 +51,10 @@ export interface BotJob {
    * key forcing that one build on every bot, or `preset:<card name>` (a builder card, e.g.
    * `preset:starterbot`) on every bot */
   builds: string;
+  /** this very robot under every bot, in place of `builds` (a build that is not on any list yet) */
+  spec?: RobotSpec;
+  /** ...and this one under RED's, for one build against another in a 2v2 */
+  redSpec?: RobotSpec;
   /** stop after this many seconds of MATCH (auto + transition + teleop); absent plays it all */
   stopAtS?: number;
   /** step the match as a replay stamped with this `SIM_PATCH` would; absent is the live rules */
@@ -127,6 +132,8 @@ export function playBotMatch(job: BotJob): MatchRow {
         ];
   const specFor = (s: (typeof seats)[number]): RobotSpec => {
     const name = `${s.tier} bot`;
+    const given = s.alliance === 'red' ? (job.redSpec ?? job.spec) : job.spec;
+    if (given && s.tier !== 'idle') return { ...given, name };
     if (s.tier === 'idle' || job.builds === 'default') return { ...DEFAULT_SPEC, name, teamName: 'AI', teamNumber: 0 };
     // THE SEATING CODE'S OWN CHOICE — the same call `game.ts` and `Room` make, so a measurement
     // is of the robots players meet
@@ -142,7 +149,7 @@ export function playBotMatch(job: BotJob): MatchRow {
     startIndex: s.startIndex,
   }));
   const world: World = BIOBUZZ_SIM.createWorld('match', job.seed, setups, undefined, job.physics);
-  if (job.patch !== undefined) world.simPatch = job.patch;
+  if (job.patch !== undefined) stampReplayRules(world, [], job.patch);
   startMatch(world);
   // seeded `(matchSeed, seat)` with the same mix `game.ts` and `Room` use
   const bots = seats.map((s) =>

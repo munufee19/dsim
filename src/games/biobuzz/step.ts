@@ -6,9 +6,9 @@ import { updateRobot, type DriveWrench } from '../../sim/robot';
 import { autoOnly, clockExpired, robotsEnabled } from '../../sim/match';
 import { BB_FLOWER_UNLOCK_S, BB_HALF_X, BB_HALF_Y } from './config';
 import { biobuzzColliders } from './colliders';
-import { bbAimAssist, updateBiobuzz } from './play';
+import { bbAimAssist, intakeStages2d, updateBiobuzz } from './play';
 import { updateBiobuzzPenalties } from './penalties';
-import { BB_WALL, bbApplyScore, bbLeftNow, bbParkedNow, bbScoreWorld, bbWallsTouched } from './score';
+import { BB_WALL, bbApplyScore, bbLeftNow, bbParkedNow, bbScoreWorld, bbWallsAtStart } from './score';
 import { biobuzzPhysics } from './state';
 import { step3d } from './sim3d/step3d';
 import { DISABLED_CMD } from '../../sim/zeroPower';
@@ -139,6 +139,8 @@ function step2d(world: World, dt: number, commands: Map<number, RobotCommand>): 
   const preVels = solveRobots(world, dt, biobuzzColliders, undefined, drive);
   // 6. square a tilted chassis flush against the walls (and other robots).
   squareUpRobotsWalls(world, preVels, BB_HALF_X, BB_HALF_Y);
+  // 6b. the intakes come down for the start, where they have room (`intakeStage.ts`)
+  intakeStages2d(world);
 
   // 7. penalties, then 8. gameplay — both guarded on the state bag, because a snapshot from
   // a build that predates this game arrives without it.
@@ -229,7 +231,7 @@ export function biobuzzStepMatch(world: World, dt: number): void {
     // one that counts. `spawn.ts` seeds the same masks, for a world that is started with no
     // `pre` tick at all (`startMatch` straight off `createWorld`, which is the headless path).
     if (world.biobuzz) {
-      for (const r of world.robots) world.biobuzz.startWalls[r.id] = bbWallsTouched(r);
+      for (const r of world.robots) world.biobuzz.startWalls[r.id] = bbWallsAtStart(r);
     }
     if (m.preCountdown == null) return; // solo: the controller starts the match
     m.preCountdown -= dt;

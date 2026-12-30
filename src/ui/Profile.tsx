@@ -13,6 +13,9 @@ import { BadgeMarks } from './BadgeMark';
 import { ProfileFriendActions } from './ProfileFriendActions';
 import { useFriendsCtx } from './friendsContext';
 import type { CareerNav } from './CareerView';
+import { PhonePage } from './PhonePage';
+import { PhoneProfile, type PhoneProfileNav } from './ProfileTabs';
+import { PhoneRow, PhoneRows } from './PhoneRows';
 import { fetchPlacements, type Placement } from '../net/myCompetitions';
 import { ordinal } from '../notices';
 import { seasonFor } from '../seasons';
@@ -30,6 +33,7 @@ export function Profile({
   signedIn = false,
   viewerUsername = null,
   nav = {},
+  phone: phoneNav,
 }: {
   username: string;
   /** is *some* account signed in right now (any account, not necessarily this
@@ -39,7 +43,11 @@ export function Profile({
    * show "Add friend"/"Block" pointed at yourself */
   viewerUsername?: string | null;
   nav?: CareerNav;
+  /** A PHONE'S OWN PAGE (owner, approved 2026-12-26): your own is Profile's Overview, another player's
+   * is Back, the same content and friend buttons */
+  phone?: PhoneProfileNav;
 }) {
+  const phone = !!phoneNav;
   const configured = gameServerConfigured();
   // the shared menu-shell friends store (one poll for the whole shell) — Profile
   // is always rendered inside AppShell's FriendsProvider
@@ -57,7 +65,30 @@ export function Profile({
     [username, game],
   );
 
-  const head = (stats: UserStats | null) => (
+  /** a phone's frame: your own page is one of Profile's three, another's is Back and Share */
+  const frame = (body: JSX.Element) => {
+    if (!phoneNav) return body;
+    if (isOwnProfile)
+      return (
+        <PhoneProfile on="overview" {...phoneNav} username={username}>
+          {body}
+        </PhoneProfile>
+      );
+    return (
+      <PhonePage title="Profile" onBack={phoneNav.onBack} foot={<ShareButton phone username={username} />}>
+        {body}
+      </PhonePage>
+    );
+  };
+
+  const head = (stats: UserStats | null) => phone ? (
+    <div className="ph-who">
+      <h2>{stats?.handle ?? username}</h2>
+      <span>@{stats?.username ?? username}</span>
+      <SupporterBadge supporter={stats?.supporter} role={stats?.role} />
+      <BadgeMarks badges={stats?.badges} />
+    </div>
+  ) : (
     <>
       <h1 className="ds-h1">
         {stats?.handle ?? `@${username}`}
@@ -75,16 +106,16 @@ export function Profile({
   );
 
   if (!configured) {
-    return (
+    return frame(
       <>
         {head(null)}
         <div className="ds-panel">
           <div className="ds-empty">
-            <div className="big">Profiles aren’t available here</div>
-            This build isn’t connected to a game server.
+            <div className="big">Profiles are unavailable</div>
+            This build has no game server.
           </div>
         </div>
-      </>
+      </>,
     );
   }
 
@@ -92,19 +123,21 @@ export function Profile({
     <div className="ds-panel">
       <div className="ds-empty">
         <div className="big">No such player</div>
-        <code>@{username}</code>
+        Check the spelling, or search under Records.
       </div>
     </div>
   );
 
-  return (
+  return frame(
     <>
     <CareerView
       loadStats={loadStats}
       fetchPage={fetchPage}
       nameFallback={`@${username}`}
       head={head}
-      headerAction={(stats) => (
+      headerAction={(stats) => phone ? (
+        !isOwnProfile && signedIn && <div className="ph-acts"><ProfileFriendActions username={username} friends={friends} /></div>
+      ) : (
         <>
           <ShareButton username={stats?.username ?? username} />
           {!isOwnProfile && signedIn && <ProfileFriendActions username={username} friends={friends} />}
@@ -112,9 +145,10 @@ export function Profile({
       )}
       nav={nav}
       notFound={notFound}
+      phone={phone}
     />
-    <Placements username={username} onOpen={nav.onOpenCompetition} />
-    </>
+    <Placements username={username} onOpen={nav.onOpenCompetition} phone={phone} />
+    </>,
   );
 }
 
@@ -123,7 +157,7 @@ export function Profile({
  * a placement is an account's history, not a season's board. Absent when there are none, so a
  * profile with no competitions shows nothing new.
  */
-function Placements({ username, onOpen }: { username: string; onOpen?: (slug: string) => void }) {
+function Placements({ username, onOpen, phone }: { username: string; onOpen?: (slug: string) => void; phone?: boolean }) {
   const [rows, setRows] = useState<Placement[]>([]);
   useEffect(() => {
     let alive = true;
@@ -138,6 +172,25 @@ function Placements({ username, onOpen }: { username: string; onOpen?: (slug: st
       <div className="ds-panel-h">
         <h2 className="ds-panel-title">Competitions</h2>
       </div>
+      {phone ? (
+        <PhoneRows>
+          {rows.map((r) => (
+            <PhoneRow
+              key={r.slug}
+              title={r.name}
+              sub={`${seasonFor(r.game).name}${r.completedAt ? ` · ${fmtDay(r.completedAt)}` : ''}${r.official ? ' · Official' : ''}`}
+              value={r.place ? `${ordinal(r.place)} of ${r.entrants}` : 'Unplaced'}
+              actions={
+                onOpen && (
+                  <button className="ds-btn small ph-row-act" aria-label={`Open ${r.name}`} onClick={() => onOpen(r.slug)}>
+                    <span aria-hidden="true">›</span>
+                  </button>
+                )
+              }
+            />
+          ))}
+        </PhoneRows>
+      ) : (
       <div className="ds-table-scroll">
         <table className="ds-table">
           <tbody>
@@ -152,7 +205,12 @@ function Placements({ username, onOpen }: { username: string; onOpen?: (slug: st
                   ) : (
                     r.name
                   )}
-                  {r.official && <span className="ds-badge staff"> Official</span>}
+                  {r.official && (
+                    <>
+                      {' '}
+                      <span className="ds-badge staff">Official</span>
+                    </>
+                  )}
                 </td>
                 <td className="ds-muted">
                   {seasonFor(r.game).name} · of {r.entrants}
@@ -163,6 +221,7 @@ function Placements({ username, onOpen }: { username: string; onOpen?: (slug: st
           </tbody>
         </table>
       </div>
+      )}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { ToggleRow } from './OptRow';
 import { LinkedAccounts } from './LinkedAccounts';
 import { StarReward } from './StarReward';
 import type { GameSettings } from '../game';
-import { defaultSettings } from '../settings';
+import { freshSettings } from './robotPresets';
 import { authEnabled, authClient } from '../lib/authClient';
 import {
   CODE_MAX,
@@ -27,7 +27,7 @@ import { AuthPanel } from './AuthPanel';
 import { copyText } from './copyText';
 import { DesktopUpdate } from './DesktopUpdate';
 import { fmtDay } from './fmtDate';
-import { ProfileTabs, type ProfileTab } from './ProfileTabs';
+import { PhoneProfile, ProfileTabs, type PhoneProfileNav, type ProfileTab } from './ProfileTabs';
 import { ServerMenu } from './ServerMenu';
 import { VerifyEmailBanner } from './VerifyEmailBanner';
 import { StandingCard } from './StandingCard';
@@ -52,6 +52,7 @@ export function Account({
   onReset = onChange,
   onDonate,
   onTab,
+  phone,
 }: {
   settings: GameSettings;
   onChange: (s: GameSettings) => void;
@@ -63,6 +64,8 @@ export function Account({
   onDonate?: () => void;
   /** the Appearance | Account strip */
   onTab?: (t: ProfileTab) => void;
+  /** a phone's own page (`PhoneProfile`): the sections are its side tabs */
+  phone?: PhoneProfileNav;
 }) {
   /**
    * ⚠️ EVERY ACCOUNT CONTROL ON THIS PAGE IS OFF INSIDE A DISCORD ACTIVITY. The embed is a
@@ -78,12 +81,8 @@ export function Account({
    */
   const inActivity = inDiscordActivity();
   const showAuth = authEnabled && !inActivity;
-  return (
+  const body = (
     <>
-      <h1 className="ds-h1">Profile</h1>
-      {/* the strip's other page is Appearance — name, title, badges: account-held, every one
-          of them — so in the embed it is a second door onto the same dead end */}
-      {!inActivity && <ProfileTabs active="account" onPick={onTab} />}
 
       {/* ABOVE the identity panel, because it is about the address that panel shows,
           and because this is the page the ranked refusal sends people to. */}
@@ -147,7 +146,7 @@ export function Account({
                     'saved start positions, key bindings, audio and mobile layout. It cannot be undone.',
                 )
               ) {
-                onReset(defaultSettings());
+                onReset(freshSettings());
               }
             }}
           >
@@ -157,6 +156,21 @@ export function Account({
       </div>
 
       {showAuth && <DeleteAccount />}
+    </>
+  );
+  if (phone)
+    return (
+      <PhoneProfile on="account" {...phone}>
+        <div className="ph-cols">{body}</div>
+      </PhoneProfile>
+    );
+  return (
+    <>
+      <h1 className="ds-h1">Profile</h1>
+      {/* the strip's other page is Appearance — name, title, badges: account-held, every one
+          of them — so in the embed it is a second door onto the same dead end */}
+      {!inActivity && <ProfileTabs active="account" onPick={onTab} />}
+      {body}
     </>
   );
 }
@@ -265,9 +279,8 @@ function ReplayPrivacy() {
               on="Anyone can watch"
             />
             <p className="ds-hint">
-              A replay shows both alliances, so a match only becomes public when everyone who
-              played in it has turned this on. Turning it off again hides every match of yours
-              that was shared this way.
+              A match is public only when everyone who played in it has this on. Turning it off
+              hides every match of yours again.
             </p>
           </>
         )}
@@ -418,7 +431,7 @@ export function DeleteAccount() {
           account standing, and every friendship, block, and invite.
         </p>
         <p className="ds-hint">
-          Matches you played stay on other players' history without your name, and payment records
+          Matches you played stay on other players’ history without your name, and payment records
           are kept (without your email) because they are financial records. Your sign-in identity
           itself lives with our authentication provider. Delete it there too if you want it gone.
         </p>

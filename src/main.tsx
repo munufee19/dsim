@@ -5,11 +5,14 @@ import { BannerStack } from './ui/BannerStack';
 import { EventToasts } from './ui/EventToasts';
 import { ClosedScreen } from './ui/ClosedScreen';
 import { useShellState } from './ui/shellState';
+import { initTouchDevice, saveNeeded, useSaveNeeded } from './ui/device';
+import { SaveScreen, TurnScreen } from './ui/PhoneScreens';
 import { BOOT_WAIT_MS, BUILD_CLOSED, getSiteState, isClosed, loadSiteStatus, useSiteState } from './net/siteStatus';
 import { NoticePoller } from './ui/NoticePoller';
 import { PadNavLayer } from './ui/PadNavLayer';
 import { initPhysics } from './sim/physicsEngine';
 import { initTheme } from './theme';
+import { stampWinter } from './winter';
 import { initScrollbarWidth } from './ui/scrollbar';
 import { AdsProvider } from './ads/AdsProvider';
 import { loadCmp } from './ads/adsense';
@@ -17,7 +20,7 @@ import { adoptLanFromOrigin } from './net/lanAdopt';
 import { CHUNK_RELOAD_KEY } from './storageKeys';
 import { optionalChunkFailed } from './optionalChunks';
 import { appBuild, probePrimary } from './net/env';
-import { dismissBoot } from './ui/screenFade';
+import { dismissBoot, holdBoot } from './ui/screenFade';
 import { AppBoundary, StartFailed } from './ui/AppBoundary';
 // Self-hosted (not a CDN <link>): the Electron build runs from file:// with
 // vite `base: './'`, so fingerprinted woff2 must be bundled to resolve offline.
@@ -29,19 +32,47 @@ import './ui/shell.css';
 // the tutorial step card (roadmap item 6). Its own file, LAST: `styles.css`/`shell.css` are one
 // large, actively-edited cascade and these rules are additive.
 import './ui/tutorial.css';
+// phones and tablets, after the shell it adjusts
+import './ui/phone.css';
+import './ui/phone-lobby.css';
+import './ui/phone-settings.css';
+import './ui/phone-records.css';
+import './ui/phone-match.css';
+import './ui/phone-social.css';
+import './ui/phone-start.css';
+import './ui/phone-replay.css';
 
 // The inline script in index.html already stamped data-theme for the first paint.
 // This re-stamps from the same key and, when the pref is 'system', arms the
 // prefers-color-scheme listener so an OS switch is picked up live.
 initTheme();
+stampWinter();
 // before the first render: the app bar pads itself by the scroll track a screen lacks (`scrollbar.ts`)
 initScrollbarWidth();
+// a phone or tablet: keep Android's install offer and stop pinch zoom, both before React
+initTouchDevice();
 
 // Consent BEFORE the auction. index.html hardcodes the adsbygoogle tag so the
 // AdSense crawler finds it on every route, which means the tag is already parsing
 // by the time React mounts - a CMP that waited for the first ad slot would arrive
 // far too late to gate anything. No-ops without a publisher id, and under Electron.
 loadCmp();
+
+/**
+ * THE APP'S TWO FACES BEFORE THE FIRST SCREEN. Asked for now, not when the first text wants them, and
+ * the boot screen waits for them (at most `FONT_HOLD_MS`), so Home is never laid out in the fallback
+ * face and laid out again a moment later.
+ */
+const FONT_HOLD_MS = 3000;
+/** ...and the app itself waits this long, so Home is laid out once even under the boot screen */
+const FONT_MOUNT_MS = 1000;
+const fontsLoaded: Promise<unknown> = document.fonts
+  ? Promise.all(['1em "Plus Jakarta Sans Variable"', '1em "Space Grotesk Variable"'].map((f) => document.fonts.load(f))).catch(() => {})
+  : Promise.resolve();
+const releaseFonts = holdBoot();
+void fontsLoaded.then(releaseFonts);
+window.setTimeout(releaseFonts, FONT_HOLD_MS);
+const fontsOrTimeout = Promise.race([fontsLoaded, new Promise<void>((r) => setTimeout(r, FONT_MOUNT_MS))]);
 
 // Init the Rapier physics WASM (shared src/sim) before the first sim step. It
 // inlines its WASM as base64 (no separate asset), so this is a fast local
@@ -62,7 +93,7 @@ const lanReady = adoptLanFromOrigin().catch(() => false);
 // build that reloaded: the same build failing again is the loop being stopped, while the NEW
 // build it reloaded into going stale at the next deploy is a fresh case and reloads once more.
 window.addEventListener('vite:preloadError', (e) => {
-  // a chunk the app runs without (the BIOBUZZ bay) handles its own failure: `optionalChunks.ts`
+  // a chunk the app runs without (the BIOBUZZ robot kit) handles its own failure: `optionalChunks.ts`
   if (optionalChunkFailed(e.payload)) return;
   const build = appBuild();
   try {
@@ -131,15 +162,22 @@ function Root() {
   useBootVersion();
   const ready = bootReady;
   const closed = isClosed(site) && !shell.inMatch;
+  // a phone or tablet browser: save DSIM to the home screen first. Read off the address, so leaving a
+  // legal page for the app shows it (`shell` re-renders this on every route)
+  const save = useSaveNeeded();
   // the first answer is not in yet, on a build that starts closed: stay on the boot screen
   const asking = closed && gateWait && !site.loaded;
-  const showing = closed ? !asking : ready || bootFailed;
+  const showing = (save && BUILD_CLOSED) || (closed ? !asking : save || ready || bootFailed);
   useEffect(() => {
     if (showing) dismissBoot();
   }, [showing]);
   return (
     <StrictMode>
-      {closed ? (
+      {/* on a build that is always closed (the alpha) saving comes first: a sign-in made in the browser does not
+          reach the saved app, and it let the browser play on */}
+      {save && (BUILD_CLOSED || !closed) ? (
+        <SaveScreen />
+      ) : closed ? (
         asking ? null : <ClosedScreen />
       ) : bootFailed ? (
         <StartFailed />
@@ -162,6 +200,7 @@ function Root() {
               would each have to remember to mount this. It renders through a portal to `body`, so
               its position here costs it nothing, and it polls nothing until a pad connects. */}
           <PadNavLayer />
+          <TurnScreen />
         </>
       ) : null}
       {/* the site status poll runs on BOTH sides of the gate: it is what reopens a closed screen */}
@@ -180,18 +219,18 @@ const mount = (): void => {
   mounted = true;
   createRoot(document.getElementById('root')!).render(<Root />);
 };
-if (BUILD_CLOSED) mount();
+if (BUILD_CLOSED || saveNeeded()) mount();
 void statusRead.then(() => {
   if (isClosed(getSiteState())) mount();
 });
-Promise.all([initPhysics(), lanReady, statusOrTimeout]).then(
+Promise.all([initPhysics(), lanReady, statusOrTimeout, fontsOrTimeout]).then(
   () => {
     bootReady = true;
     bumpBoot();
     mount();
   },
-  // A REJECTION IS A SCREEN, NOT A SILENCE. `initPhysics()` is the one input that can reject (the other
-  // two are caught or timed), and with nothing handling it `mount()` never ran: the boot screen stayed
+  // A REJECTION IS A SCREEN, NOT A SILENCE. `initPhysics()` is the one input that can reject (the others
+  // are caught or timed), and with nothing handling it `mount()` never ran: the boot screen stayed
   // up for good, the mark and its bar, with no message and nothing to press. Mount the failure card; the
   // boot screen fades off it like off any first screen. A site closed since (`Root`) still gets its own.
   (err: unknown) => {

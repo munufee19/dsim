@@ -7,11 +7,13 @@ import { inDiscordActivity } from '../net/discordActivity';
 import { useLanEnabled } from './useLanEnabled';
 import type { GameId } from '../games/types';
 import { MenuAd } from './AdSlot';
+import { PhonePage } from './PhonePage';
 import { FriendsPanel } from './FriendsPanel';
 import { FriendToasts } from './friendsContext';
 import { Logo } from './Logo';
 import type { Crumb, CrumbTarget } from './crumbs';
 import { BannerStrip } from './BannerStrip';
+import { usePhonePages } from './device';
 import { SponsorFooterMark } from './Sponsor';
 import { usePresence } from './usePresence';
 import { MaintenanceBanner } from './MaintenanceBanner';
@@ -84,8 +86,13 @@ export function AppShell({
   page,
   scrollPage,
   popup,
+  phonePage: framed,
+  decor,
 }: {
   onNav: (n: ShellNav) => void;
+  /** A PHONE'S PAGE (`PhonePage`): no app bar, footer, ad strip or friends column. `own`: the page draws its
+   *  frame itself, with its sections. A title and a Back: the shell puts the page as it is in a frame */
+  phonePage?: 'own' | { title: string; onBack: () => void };
   right?: ReactNode;
   children: ReactNode;
   /** show the Admin entry (only the signed-in admin account) */
@@ -140,6 +147,8 @@ export function AppShell({
   /** the Play popup that is up (`POPUPS` in App), if any: with `page` and `scrollPage` it is what
    *  clears a failed page, since a popup changes the content and neither of those */
   popup?: string;
+  /** the winter lights over Home (`Winter.tsx`): fixed, behind the bar and the page's content */
+  decor?: ReactNode;
 }) {
   const lanOn = useLanEnabled();
   const presence = usePresence();
@@ -172,6 +181,10 @@ export function AppShell({
   // on the stage it is always there and Home's stage rule fades it with the rest of the bar's left
   // side; off the stage (a phone's Home page) Home simply has none
   const barNav = !!stage || !home;
+  // A PHONE'S LOBBY, modes and robot builder fill the screen over the stage: no bar and no strip
+  const phonePlay = usePhonePages() && stage === 'setup';
+  const phoneHome = home && stage === 'setup';
+  const phonePage = phonePlay || phoneHome || !!framed;
   // ...and the trail drops that root while the sections show it: "PLAY" twice in one bar said nothing
   // twice. Deeper crumbs stay ("RANKED", "LEADERBOARDS"); the section button is the way up.
   const trail = barNav && section ? crumbs.slice(1) : crumbs;
@@ -207,11 +220,13 @@ export function AppShell({
     {/* `is-home` is Home OFF the stage (a phone), where the footer is the "More" sheet instead */}
     <div
       ref={appRef}
-      className={`${stage ? `ds-app on-stage stage-${stage}` : home ? 'ds-app is-home' : 'ds-app'}${barNav ? ' has-barnav' : ''}${arrive ? ' ds-arrive' : ''}`}
+      className={`${stage ? `ds-app on-stage stage-${stage}` : home ? 'ds-app is-home' : 'ds-app'}${barNav ? ' has-barnav' : ''}${phonePlay && !popup ? ' ph-play-app' : framed ? ' ph-menu-app' : ''}${arrive ? ' ds-arrive' : ''}`}
     >
+      {decor}
+      {!phonePage && (
       <header className="ds-bar">
         <button className="ds-mark" onClick={() => onNav('home')} aria-label={`${APP_NAME} home`}>
-          <Logo size={24} />
+          <Logo size={24} cap />
           {APP_NAME}
         </button>
         {/* WHICH SEASON IS LOADED, on every shell screen (owner, 2026-09-22: "the UI does not show
@@ -291,6 +306,7 @@ export function AppShell({
           {!inActivity && right}
         </div>
       </header>
+      )}
       {/* the maintenance window, on every menu screen. Fed by the presence poll
           rather than the socket so it also reaches the screens that hold no
           connection — which is exactly where somebody stands when they are about to
@@ -307,7 +323,17 @@ export function AppShell({
       {stage === 'setup' ? (
         // THE PLAY PAGE OVER THE STAGE: the robot is the picture, so no page ad under it and no friends
         // panel beside it (owner, 2026-10-18); the banner strip below still runs
-        <main ref={mainRef} className="ds-main ds-main-stage">{content}</main>
+        <main ref={mainRef} className={phonePage ? 'ph-main' : 'ds-main ds-main-stage'}>{content}</main>
+      ) : framed ? (
+        <main ref={mainRef} className="ph-main">
+          {framed === 'own' ? (
+            content
+          ) : (
+            <PhonePage title={framed.title} onBack={framed.onBack}>
+              {content}
+            </PhonePage>
+          )}
+        </main>
       ) : !home ? (
         <div className="ds-body">
           <main ref={mainRef} className={wide ? 'ds-main wide' : 'ds-main'}>
@@ -334,6 +360,17 @@ export function AppShell({
         <main ref={mainRef} className="ds-main ds-main-home">{content}</main>
       )}
 
+      {/* the lobby's Friends button is this panel's own */}
+      {phoneHome && (
+        <FriendsPanel
+          signedIn={signedIn}
+          onOpenProfile={onOpenProfile}
+          onJoinInvite={onJoinInvite}
+          onSpectate={onSpectate}
+          myUserId={myUserId}
+        />
+      )}
+
       {/* floating friend-request / challenge notifications. A live match mounts its own
           (`inMatch`, App.tsx). Inside the FriendsProvider that wraps AppShell in App. */}
       <FriendToasts onOpenProfile={onOpenProfile} onJoinInvite={onJoinInvite} />
@@ -342,9 +379,9 @@ export function AppShell({
           thing a visitor (and an AdSense reviewer) sees should read as a product, not as inventory,
           and nothing above the page's own content is an ad. `.ds-body` takes the spare height, so on a
           short page the strip still lands at the foot of the window. */}
-      {!home && <BannerStrip fitted={stage === 'setup'} />}
+      {!home && !phonePage && <BannerStrip fitted={stage === 'setup'} />}
 
-      {stage !== 'setup' && (
+      {stage !== 'setup' && !framed && (
         <footer className="ds-foot">
           <FootBody />
         </footer>

@@ -19,6 +19,9 @@ import { DRIVETRAIN_LABELS } from './labelData';
 import { SupporterBadge, type StaffRole } from './SupporterBadge';
 import { BadgeMarks } from './BadgeMark';
 import { RANKED_PLACEMENT } from '../config';
+import {
+  DECAY_FLOOR, DECAY_PER_DAY, decays, PROTECT_DAYS_MAX, PROTECT_DAYS_PER_MATCH, SAME_OPPONENT_DAYS, WIN_BACK_PER_MATCH,
+} from '../rankedDecay';
 import { RobotSheet, UnsavedSheet } from './RobotSheet';
 import { fmtDay } from './fmtDate';
 import { LatestRecords } from './LatestRecords';
@@ -32,7 +35,9 @@ import {
   isScoreBoard,
   type BoardQuery,
 } from './recordsQuery';
-import type { GameId } from '../types';
+import { PhonePick } from './PhonePick';
+import { specSheet } from './robotLabels';
+import type { GameId, RobotSpec } from '../types';
 
 /** what a server older than 2026-10-03 places at, for both modes (it sends no `minGames`) */
 const OLD_SERVER_PLACEMENT = 5;
@@ -88,6 +93,13 @@ function DriverName({
   );
 }
 
+/** a phone's row has room for two words of a robot: the drivetrain and what it shoots with */
+const robotOf = (spec: RobotSpec, game: GameId): string => {
+  const parts = specSheet(spec, game).filter((t) => !t.absent);
+  const part = parts.find((t) => t.label === 'Shooter') ?? parts[0];
+  return [DRIVETRAIN_LABELS[spec.drivetrain], part?.value].filter(Boolean).join(' · ');
+};
+
 /** a driver's name as the row prints it */
 const nameOf = (handle: string | null, username: string | null): string => handle ?? (username ? `@${username}` : 'Player');
 
@@ -112,6 +124,22 @@ function ConfigSummary({ cfg, game, driver, partner }: { cfg: RecordConfig; game
     </div>
   );
 }
+
+/** when the viewer's own rating starts to decay, on their row. Null on a board that does not decay, a
+ *  finished one, and for a skill rating at or under the floor */
+function decayStart(me: EloStanding | null): string | null {
+  if (me?.protectedUntil === undefined || me.rating + (me.decay ?? 0) <= DECAY_FLOOR) return null;
+  const days = Math.ceil((me.protectedUntil - Date.now()) / 86_400_000);
+  return days > 0 ? `Decay in ${days} ${days === 1 ? 'day' : 'days'}` : 'Decaying';
+}
+
+/** points lost to time away, beside the rating they came off */
+const Lost = ({ points }: { points?: number }): JSX.Element | null =>
+  points ? (
+    <span className="rb-lost">
+      <span className="ds-sr">Lost to decay: </span>−{points}
+    </span>
+  ) : null;
 
 /** the viewer's place when it is not among the rows the board returned: a rank and a value, or (on a
  *  ranked ladder) how many matches are left before there is one */
@@ -145,6 +173,7 @@ export function Leaderboard({
   onGame,
   onWatch,
   onOpenProfile,
+  phone = false,
 }: {
   myUserId?: string | null;
   game: GameId;
@@ -155,6 +184,8 @@ export function Leaderboard({
   onGame: (g: GameId) => void;
   onWatch?: (replayId: string) => void;
   onOpenProfile?: (username: string) => void;
+  /** a phone's own page (`Records.tsx`): the game is picked on the board's own line, and a row names the robot */
+  phone?: boolean;
 }) {
   const { board, cat, dt, season } = query;
   const score = isScoreBoard(board);
@@ -313,19 +344,25 @@ export function Leaderboard({
   const viewing = season ?? current;
   const archived = viewing != null && current != null && viewing < current;
   const games = visibleGameIds();
+  const dtLabel = (d: BoardQuery['dt']): string => (phone && d === 'overall' ? 'Any drivetrain' : dtName(d));
   const set = (patch: Partial<BoardQuery>): void => onQuery({ ...query, ...patch, me: false });
   const viewingInfo = seasons.find((x) => x.season === viewing);
   // the phone's filter button says what the line is set to, most-changed first (it ellipsizes from the end)
   const summary = [
     score ? CATEGORY_LABELS[cat] : null,
-    score ? dtName(dt) : null,
-    viewingInfo ? `${periodLabel(viewingInfo)}${archived ? ' (final)' : ''}` : null,
-    games.length > 1 ? seasonFor(game).name : null,
+    score ? dtLabel(dt) : null,
+    // a phone's button is short of room: the live period goes without saying
+    viewingInfo && (!phone || archived || !score) ? `${periodLabel(viewingInfo)}${archived ? ' (final)' : ''}` : null,
+    !phone && games.length > 1 ? seasonFor(game).name : null,
   ]
     .filter(Boolean)
     .join(' · ');
-  /** both tables are four columns: #, who, the value, and the replay (score) or games (ranked) */
-  const cols = 4;
+  /** both tables are four columns: #, who, the value, and the replay (score) or games (ranked); a
+      phone's ranked rows say the games where a record says the robot, and have no fourth */
+  const cols = phone ? (score ? 5 : 4) : 4;
+  /** a phone's ranked board with one period has nothing to filter */
+  const filterable = !phone || score || seasons.length > 1;
+  const myDecay = score ? null : decayStart(me);
 
   return (
     <div className="rb-layout">
@@ -338,8 +375,11 @@ export function Leaderboard({
               </button>
             ))}
           </div>
+          {phone && games.length > 1 && (
+            <PhonePick label="Game" value={game} options={games.map((g) => ({ value: g, label: seasonFor(g).name }))} onChange={(g) => onGame(g as GameId)} />
+          )}
           {/* a phone keeps the line behind this; the label is what the line is set to */}
-          <button
+          {filterable && <button
             className="ds-btn small rb-filter-toggle"
             aria-expanded={filtersOpen}
             aria-controls="rb-filters"
@@ -347,9 +387,9 @@ export function Leaderboard({
           >
             <span className="rb-filter-sum">{summary || 'Filters'}</span>
             <span aria-hidden="true">{filtersOpen ? '▴' : '▾'}</span>
-          </button>
+          </button>}
           <div id="rb-filters" className={`rb-filters${filtersOpen ? ' open' : ''}`}>
-            {games.length > 1 && (
+            {!phone && games.length > 1 && (
               <select className="ds-select" aria-label="Game" value={game} onChange={(e) => onGame(e.target.value as GameId)}>
                 {games.map((g) => (
                   <option key={g} value={g}>
@@ -371,7 +411,7 @@ export function Leaderboard({
               <select className="ds-select" aria-label="Drivetrain" value={dt} onChange={(e) => set({ dt: e.target.value as BoardQuery['dt'] })}>
                 {DRIVETRAIN_BOARDS.map((d) => (
                   <option key={d} value={d}>
-                    {dtName(d)}
+                    {dtLabel(d)}
                   </option>
                 ))}
               </select>
@@ -423,13 +463,13 @@ export function Leaderboard({
           <div className="ds-empty">
             <div className="big">{score ? (unsupported ? 'Not available yet' : 'No entries yet') : 'No placed players yet'}</div>
             {score && unsupported
-              ? 'This server can’t rank by period yet. Try again after the next update.'
+              ? 'This server can’t rank by period yet.'
               : score
                 ? cat === 'total'
                   ? 'Be the first to set a score on this board.'
                   : cat === 'auto'
-                    ? 'No Auto scores yet. Run “Auto only” from Practice settings, then start a Solo record, to post here.'
-                    : 'No TeleOp scores yet. Runs set from now on are split by period and appear here.'
+                    ? 'No Auto scores yet. New runs are split by period and appear here.'
+                    : 'No TeleOp scores yet. New runs are split by period and appear here.'
                 : `Players appear here after ${minGames} ranked matches.`}
           </div>
         )}
@@ -441,7 +481,8 @@ export function Leaderboard({
               <tr>
                 <th className="rk">#</th>
                 <th>{score ? 'Driver' : 'Player'}</th>
-                {!score && <th className="num rb-games">Games</th>}
+                {phone && <th className="rb-robot">{score ? 'Robot' : 'Games'}</th>}
+                {!phone && !score && <th className="num rb-games">Games</th>}
                 <th className="sc">{score ? 'Score' : 'Rating'}</th>
                 {score && (
                   <th className="rb-play">
@@ -493,10 +534,19 @@ export function Leaderboard({
                               />
                             </>
                           )}
+                          {mine && myDecay && <span className="rb-decay">{myDecay}</span>}
                         </span>
                       </td>
-                      {!score && <td className="num rb-games">{(r as EloRow).games}</td>}
-                      <td className="sc">{score ? rec.score : (r as EloRow).rating}</td>
+                      {phone && (
+                        <td className="rb-robot">
+                          {score ? (rec.config ? robotOf(rec.config.spec, moduleFor(game).id) : '') : `${(r as EloRow).games} games`}
+                        </td>
+                      )}
+                      {!phone && !score && <td className="num rb-games">{(r as EloRow).games}</td>}
+                      <td className="sc">
+                        {!score && <Lost points={(r as EloRow).decay} />}
+                        {score ? rec.score : (r as EloRow).rating}
+                      </td>
                       {score && (
                         <td className="rb-play">
                           {/* the button is the keyboard and pointer path to the replay; it stops the
@@ -548,16 +598,28 @@ export function Leaderboard({
                         You · <b>{foot.toPlace}</b> {foot.toPlace === 1 ? 'match' : 'matches'} until placement
                       </>
                     ) : (
-                      'You'
+                      <>You{myDecay && <span className="rb-decay">{myDecay}</span>}</>
                     )}
                   </td>
-                  {!score && <td className="num rb-games">{me?.games ?? ''}</td>}
-                  <td className="sc">{foot.value ?? '–'}</td>
+                  {phone && <td className="rb-robot">{!score && me ? `${me.games} games` : ''}</td>}
+                  {!phone && !score && <td className="num rb-games">{me?.games ?? ''}</td>}
+                  <td className="sc">
+                    {!score && <Lost points={me?.decay} />}
+                    {foot.value ?? '–'}
+                  </td>
                   {score && <td className="rb-play" />}
                 </tr>
               </tfoot>
             )}
           </table>
+        )}
+        {/* `decay` is on every row from a server that has the rule; a finished period has stopped */}
+        {!score && !archived && decays(moduleFor(game).id, board) && rows.some((r) => (r as EloRow).decay !== undefined) && (
+          <p className="ds-hint rb-rule">
+            Each ranked match protects a rating for {PROTECT_DAYS_PER_MATCH} days, up to {PROTECT_DAYS_MAX}. After that it loses{' '}
+            {DECAY_PER_DAY * 100}% a day of what it has above {DECAY_FLOOR}, and each match wins back {WIN_BACK_PER_MATCH}. The same
+            opponent counts once every {SAME_OPPONENT_DAYS} days.
+          </p>
         )}
       </div>
       <LatestRecords game={game} onOpenProfile={onOpenProfile} onWatch={onWatch} />

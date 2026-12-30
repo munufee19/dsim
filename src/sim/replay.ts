@@ -2,6 +2,7 @@ import type { Alliance, GameId, GameMode, MatchPhase, Physics, RobotCommand, Rob
 import * as C from '../config';
 import { DEFAULT_ASSISTS, type RobotSetup } from './spawn';
 import { simModuleFor } from '../games/sim';
+import { keepPhysics3dFor, seatPhysics3dFor } from '../games/biobuzz/sim3d/engine';
 import { MATCH_SETTLE_MAX_S } from './settle';
 import {
   dequantizeCommand,
@@ -10,6 +11,8 @@ import {
   type QCommand,
 } from '../net/protocol';
 import { worldHash } from '../net/checksum';
+import { REPLAY_FORMAT_REWRITES, REPLAY_FORMAT_SANDBOX, setupsHaveSandbox } from '../net/sandbox';
+import { olderBuildRewrites } from './standard';
 import { REPLAY_FORMAT_IMPORTED, REPLAY_FORMAT_TUNED, setupsHaveImported, setupsHaveTune } from '../net/imported';
 
 /**
@@ -51,13 +54,21 @@ const ZERO_Q: QCommand = { dx: 0, dy: 0, rot: 0, buttons: 0 };
  *    does, so the container re-simulates only with the exit that ends it. Stamped ONLY then (format
  *    4/3/2 stay what they were), so a build that predates it reads `format > REPLAY_FORMAT` as
  *    `'future'` instead of playing the run on into a TELEOP that never happened.
+ * 6: a SANDBOX robot (`RobotSpec.sandbox`), or a STANDARD one a build that reads only 5 would rewrite
+ *    before re-simulating it (`olderBuildRewrites`: a BIOBUZZ fixed launcher with no set wheel, or a
+ *    ramp at one end of two). Wins over 5, 4 and 3, whose facts are fields of their own. Every other
+ *    replay is stamped as it was. The number says "older builds cannot play this", not "unranked".
+ * 7: a SANDBOX robot since its ranges were opened (`src/sim/sandboxLimits.ts`), which a build that reads
+ *    only 6 would clamp before re-simulating. Stamped on every sandbox robot, wide numbers or not; 6 is
+ *    still what the standard robot above gets, and a sandbox replay already saved as 6 still plays.
+ *    A BOT WITH A SMALLER PRELOAD (`RobotSetup.preload`) too: a build that reads only 6 drops the field.
  */
-export const REPLAY_FORMAT = 5;
+export const REPLAY_FORMAT = 7;
 
 /** what a container WITHOUT an imported robot is written as — the format before imports existed */
 export const REPLAY_FORMAT_BASE = 2;
 
-/** an auto-only container (`Replay.runLength`) — the same number as `REPLAY_FORMAT` */
+/** an auto-only container (`Replay.runLength`) */
 export const REPLAY_FORMAT_AUTO = 5;
 
 /** numbers per command entry, by container format. 1: [tick,dx,dy,rot,buttons] ·
@@ -191,9 +202,10 @@ export class ReplayRecorder {
     const tracks: Record<number, CommandTrack> = {};
     for (const [id, t] of this.tracks) tracks[id] = t;
     return {
-      // format 3 ONLY with an imported robot in the line-up; every other container is the format-2
-      // container it was before imports (see REPLAY_FORMAT)
-      format: this.runLength === 'auto' ? REPLAY_FORMAT_AUTO : setupsHaveTune(this.setups) ? REPLAY_FORMAT_TUNED : setupsHaveImported(this.setups) ? REPLAY_FORMAT_IMPORTED : REPLAY_FORMAT_BASE,
+      // format 3 ONLY with an imported robot in the line-up, 7 only with a sandbox one or a
+      // bot's smaller preload, 6 only with one an
+      // older build would rewrite; every other container is the format-2 container it was before imports (see REPLAY_FORMAT)
+      format: setupsHaveSandbox(this.setups) || this.setups.some((s) => s.preload !== undefined) ? REPLAY_FORMAT_SANDBOX : olderBuildRewrites(this.game, this.setups) ? REPLAY_FORMAT_REWRITES : this.runLength === 'auto' ? REPLAY_FORMAT_AUTO : setupsHaveTune(this.setups) ? REPLAY_FORMAT_TUNED : setupsHaveImported(this.setups) ? REPLAY_FORMAT_IMPORTED : REPLAY_FORMAT_BASE,
       balanceVersion: C.BALANCE_VERSION,
       sim: C.SIM_VERSION,
       patch: C.SIM_PATCH,
@@ -352,10 +364,23 @@ export function replayPlayable(
 const tankSteered = (dt: RobotSpec['drivetrain']): boolean => dt === 'tank' || dt === 'butterfly';
 
 /**
- * Plays a replay forward one tick at a time, rebuilding the exact world and
- * feeding the recorded (hold-last) commands. `world` is live for rendering; the
- * UI replay viewer drives this at 60 Hz, the verifier runs it to completion.
+ * MAKE `world` RUN THE RULES OF `SIM_PATCH` `patch`, as a replay recorded under it does: the stamp every
+ * gate reads (`simPatchAtLeast`), each robot as it was recorded (`GameSimModule.recordedSpec`), and
+ * the labels a rule that sees only a spec reads: `bbLowDeck` on every robot of every game before patch 17,
+ * and `SandboxSpec.pre19` on a sandbox robot before 19.
+ * Call it on a world `createWorld` has just made, before the first step builds a collider from a spec.
  */
+export function stampReplayRules(world: World, setups: readonly Pick<RobotSetup, 'id' | 'spec'>[], patch: number): void {
+  world.simPatch = patch;
+  const mod = simModuleFor(world.game);
+  for (const r of world.robots) {
+    const recorded = setups.find((s) => s.id === r.id)?.spec ?? r.spec;
+    r.spec = mod.recordedSpec?.(r.spec, recorded, patch) ?? r.spec;
+    if (!C.simPatchAtLeast(world, 17)) r.spec = { ...r.spec, bbLowDeck: true };
+    if (r.spec.sandbox && !C.simPatchAtLeast(world, 19)) r.spec = { ...r.spec, sandbox: { ...r.spec.sandbox, pre19: true } };
+  }
+}
+
 /** one line the sim emitted, with WHEN — see `ReplayPlayer.log` */
 export interface ReplayLogEntry {
   tick: number;
@@ -365,8 +390,30 @@ export interface ReplayLogEntry {
   timeLeft: number;
 }
 
+/**
+ * Plays a replay forward one tick at a time, rebuilding the exact world and
+ * feeding the recorded (hold-last) commands. `world` is live for rendering; the
+ * UI replay viewer drives this at 60 Hz, the verifier runs it to completion.
+ */
+/**
+ * How far apart a player's saved points are (ticks). A 2D world is ~20 KB and copies in 0.3 ms, so one a
+ * second; a 3D one also carries Rapier's own world (~1.2 MB), so one every 4 s, ~50 MB over a match.
+ */
+const KEYFRAME_2D = 60;
+const KEYFRAME_3D = 240;
+
+interface Keyframe {
+  world: World;
+  engine: ReturnType<typeof keepPhysics3dFor>;
+  log: ReplayLogEntry[];
+  logged: number;
+  cursor: Record<number, number>;
+  current: [number, RobotCommand][];
+}
+
 export class ReplayPlayer {
-  readonly world: World;
+  /** ⚠️ REPLACED by `seekTo`: read it off the player each time, never hold it */
+  world: World;
   /**
    * Every line the sim emitted, with the TICK it landed on — fouls, cards, the phase
    * transitions, LEAVE credits, all of it. `world.events` is the same list, but it is only a
@@ -384,13 +431,18 @@ export class ReplayPlayer {
    * emptying an array the sim owns to keep a local index tidy is a side effect this class has
    * no business having.
    */
-  readonly log: ReplayLogEntry[] = [];
+  log: ReplayLogEntry[] = [];
   private logged = 0; // how much of world.events has been stamped
-  private readonly cursor: Record<number, number> = {}; // robotId -> next entry index
-  private readonly current = new Map<number, RobotCommand>();
+  private cursor: Record<number, number> = {}; // robotId -> next entry index
+  private current = new Map<number, RobotCommand>();
+  /** saved points by index, one every `every` ticks; empty unless asked for (`scrub`) */
+  private readonly keys: (Keyframe | undefined)[] = [];
+  private readonly every: number;
   private readonly mod; // CR vs DECODE re-sim module (createWorld/step)
 
-  constructor(private readonly replay: Replay) {
+  /** `scrub`: keep saved points while stepping, so `seekTo` need not start over. For a viewer; a check or an
+   *  export plays straight through and would only pay for them. */
+  constructor(private readonly replay: Replay, private readonly scrub = false) {
     this.mod = simModuleFor(replay.game);
     // THE CONTAINER'S physics, not this build's preference — re-simulating a `'3d'` log
     // against `step2d` reproduces a different match from the same inputs, which is the one
@@ -409,10 +461,45 @@ export class ReplayPlayer {
     );
     if (replay.mode === 'match') this.world.match.preCountdown = C.PRE_COUNTDOWN;
     // the rules this log was RECORDED under — an unstamped replay predates `SIM_PATCH` 1
-    this.world.simPatch = replay.patch ?? 0;
+    stampReplayRules(this.world, replay.setups, replay.patch ?? 0);
     // an auto-only run ends at the AUTO buzzer; the container says so (never the settings)
     if (replay.runLength === 'auto') this.world.runLength = 'auto';
     for (const s of this.replay.setups) this.current.set(s.id, { ...ZERO_CMD });
+    this.every = replay.physics === '3d' ? KEYFRAME_3D : KEYFRAME_2D;
+    this.keep();
+  }
+
+  private keep(): void {
+    const i = this.world.tick / this.every;
+    if (!this.scrub || !Number.isInteger(i) || this.keys[i]) return;
+    this.keys[i] = {
+      world: structuredClone(this.world),
+      engine: keepPhysics3dFor(this.world),
+      log: this.log.slice(),
+      logged: this.logged,
+      cursor: { ...this.cursor },
+      current: [...this.current],
+    };
+  }
+
+  /**
+   * GO TO A TICK, either way: from the newest saved point at or before it when that is nearer than here,
+   * then step the rest. The state is the one a run from the start reaches, bit for bit (smoke).
+   */
+  seekTo(target: number): void {
+    let i = Math.min(this.keys.length - 1, Math.floor(target / this.every));
+    while (i > 0 && !this.keys[i]) i--;
+    const k = this.keys[i];
+    if (k && (target < this.world.tick || k.world.tick > this.world.tick)) {
+      const world = structuredClone(k.world);
+      seatPhysics3dFor(this.world, world, k.engine);
+      this.world = world;
+      this.log = k.log.slice();
+      this.logged = k.logged;
+      this.cursor = { ...k.cursor };
+      this.current = new Map(k.current);
+    }
+    while (this.world.tick < target && this.stepOnce());
   }
 
   get done(): boolean {
@@ -459,6 +546,7 @@ export class ReplayPlayer {
         timeLeft: Math.max(0, Math.round(this.world.match.phaseTimeLeft)),
       });
     }
+    this.keep();
     return true;
   }
 }

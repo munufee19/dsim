@@ -17,10 +17,13 @@ export function RankedStanding({
   myUserId,
   game,
   mode,
+  phone = false,
 }: {
   myUserId: string | null | undefined;
   game: GameId;
   mode: QueueMode;
+  /** two tiles, rating and rank */
+  phone?: boolean;
 }) {
   const [stats, setStats] = useState<UserStats | null>(null);
 
@@ -37,14 +40,28 @@ export function RankedStanding({
 
   if (!myUserId) return null;
   /* the box is RESERVED while the read is in flight, so the answer arriving moves nothing below it */
-  if (!stats) return <div className="ds-rankedstanding" aria-hidden="true" />;
+  if (!stats) return <div className={phone ? 'ds-rankedstanding ph-rank' : 'ds-rankedstanding'} aria-hidden="true" />;
   const elo = stats.elo.find((e) => e.mode === mode);
+  if (phone)
+    return (
+      <div className="ds-rankedstanding ph-rank" aria-label={`Your ${mode} standing`}>
+        <span>
+          <b>{elo ? elo.rating : 'None yet'}</b>
+          <small>Your rating</small>
+        </span>
+        <span>
+          <b>{elo?.rank ? `#${elo.rank}` : 'Unranked'}</b>
+          <small>Your rank</small>
+        </span>
+      </div>
+    );
   const { played, wins, losses } = stats.match;
   return (
     <div className="ds-rankedstanding" aria-label={`Your ${mode} standing`}>
       <div className="rs-main">
         <span className="rs-num">{elo ? elo.rating : '—'}</span>
         <span className="rs-cap">{mode} rating</span>
+        {!!elo?.decay && <span className="rs-cap">{elo.decay} lost to decay</span>}
       </div>
       <div className="rs-side">
         <span>{elo ? (elo.rank ? `Rank #${elo.rank}` : 'Unranked') : 'Unplaced'}</span>

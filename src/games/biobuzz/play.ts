@@ -3,7 +3,8 @@ import * as C from '../../config';
 import { clamp, dcos, dsin, hyp, nextRandom, rot, wrapAngle } from '../../math';
 import { solveArtifacts, type SweepFrom } from '../../sim/physicsEngine';
 import { simModuleFor } from '../sim';
-import { stepGroundBall } from '../../sim/physics';
+import { robotCorners, robotExtents, robotHullWorld, stepGroundBall } from '../../sim/physics';
+import { polyAtPose, polysOverlap } from '../../sim/imported';
 import { robotSolids, type RobotSolids } from '../../sim/artifactSolids';
 import {
   BB_AIM_GAIN,
@@ -21,6 +22,8 @@ import {
   BB_POLLEN_WALL_REST,
   BB_RAMP_OUT,
   bbFlowerReachOf,
+  bbBodyLift,
+  bbDeployed,
   bbHopperCap,
   bbLoadingZoneSpot,
   BB_SIDE_ROLLER_PROTRUDE,
@@ -35,8 +38,10 @@ import {
 import { bbBarStep, bbOnCapture, bbSorterTakes, bbSorterTick } from './nectarReject';
 import { capturePollen, hiveCellTarget, scoreTargets, takeHeld } from './elements';
 import { bbBites, bbElementRadius, flowerFits, flowerRetrieve, flowerStackZ, type BbElementKind } from './flower';
+import { bbRampHeldUp, bbStageRules, bbStageTakes, bbStageTick } from './intakeStage';
 import { hiveAccepts, hiveCellPos, hiveDeflect, hiveStep, hiveTakingSide, spillPoses } from './hive';
 import { bbIntakeKindOf, bbIsTurreted, bbLauncherOf, bbLiftOf, bbRampOnEdge } from './mechs';
+import { type BbEdge, bbEdgeOfNormal } from './mounts';
 import { bbDumpZ, bbSideRollerOffsets, importSideRollersPre6 } from './importMech';
 import {
   type BbMouthAxes,
@@ -53,17 +58,23 @@ import {
   bbRampReverse,
   bbRampSettled,
   bbRampStep,
+  bbRampWait,
   bbRampSwingProgress,
   bbSlewTurret,
   bbTurretRelease,
   bbFixedRelease,
   bbFixedFacing,
+  bbFixedPitch,
+  bbFixedSolution,
+  bbFixedTilts,
   bbFootprint,
   bbTurretOnTarget,
+  bbFedElement,
   bbTurretSolution,
   mouthAxes,
 } from './robot';
 import { type BiobuzzState, type ScoreTarget, type Vec3 } from './state';
+import { shotSpin, spinStep, turretStopTurn, turretTravel } from '../../sim/sandbox';
 import { flyExitSpeed, flyStep } from '../../sim/flywheel';
 import { fixedAimTurn } from '../../sim/aimTurn';
 
@@ -263,7 +274,7 @@ function intakeTick(
   // sweeper's own reach, and a real bar's push is not modelled here on purpose.
   const act = bbIntakeAct(world, rob, {
     extraReach: bbIntakeExtraReach(rob, world.time),
-    takes: (b) => bbSorterTakes(world, rob, b),
+    takes: (b, edge) => bbStageTakes(rob, edge, b.z + 2 * (b.r ?? BB_POLLEN_R), world.time) && bbSorterTakes(world, rob, b, edge),
   });
   for (const p of act.pull) p.ball.vel = p.vel;
   act.take.forEach((b, k) => {
@@ -500,6 +511,7 @@ export function updateBiobuzz(
     b.pos.y += b.vel.y * dt;
     b.z += b.vz * dt;
     b.vz -= C.GRAVITY * dt;
+    if (b.state.spin) b.vz = spinStep(b.vel, b.vz, b.state.spin, dt);
     // a POLLEN thrown at the wall lands against it rather than through it
     clampPollenToWalls(b);
     const vel = { x: b.vel.x, y: b.vel.y, z: b.vz };
@@ -697,7 +709,7 @@ export function updateBiobuzz(
     solids.set(
       rob.id,
       mod.artifactSolids
-        ? mod.artifactSolids(rob, heldBalls, BB_POLLEN_R)
+        ? mod.artifactSolids(rob, heldBalls, BB_POLLEN_R, world)
         : robotSolids(rob, heldBalls, BB_POLLEN_R),
     );
   }
@@ -727,8 +739,10 @@ export function updateBiobuzz(
     bbRampStep(rob, cmds.get(rob.id), enabled, world.time);
     // ...and the NECTAR bar: a `bar` sorter's, or the ramp held at bar height (`nectarReject.ts`)
     bbBarStep(world, rob, cmds.get(rob.id), enabled);
+    // (a ramp folded up with its intake for the start lowers once that is down)
+    if (bbRampHeldUp(rob, world.time)) bbRampWait(rob, world.time);
     // THE SWING GUARD, right after the toggle — the 2D half of it (`bbRampSwingStep2d`).
-    bbRampSwingStep2d(world, rob);
+    else bbRampSwingStep2d(world, rob);
     // A TURRET TRACKS WHETHER OR NOT THE ROBOTS ARE ENABLED. `robotsEnabled` gates DRIVER
     // CONTROL — drive, intake, fire — and a turret auto-tracking is none of those; `bbLaunch`
     // still refuses to fire while disabled. Spawn aims a turret at FIELD CENTRE, so gating this
@@ -757,10 +771,10 @@ export function updateBiobuzz(
     // build). BEFORE the landing prediction, so it predicts the speed the wheel has this tick.
     flyStep(rob, cmds.get(rob.id), enabled, world.time, dt);
     if (launcher.kind === 'fixed') {
-      // A FIXED LAUNCHER lands when the release it would make NOW — at this tick's wheel speed,
-      // along the chassis it does not aim — runs forward into the pretend-up cell. The assist
-      // turns the chassis while fire is held (step.ts); nothing here can change the arc's reach.
-      shots.set(rob.id, { target, speed: [], lands: [asking && bbFixedShotEnters(pretend, rob, dt)] });
+      // A FIXED LAUNCHER lands when the release it would make NOW, along the chassis it does not
+      // aim, runs forward into the pretend-up cell. The assist turns the chassis while fire is held
+      // (step.ts); the hood and the wheel speed are the launcher's own (`bbFixedShot`).
+      shots.set(rob.id, bbFixedShot(pretend, rob, target, asking, dt));
     } else if (bbIsTurreted(launcher)) {
       // EVERY TURRET: one for a single turret, both for a double (POLLEN turret 0, NECTAR 1).
       const speed: (number | undefined)[] = [];
@@ -1108,14 +1122,17 @@ export function retrieveFromFlower(
   if (rob.hopper.length >= bbHopperCap(rob.spec)) return false;
   const reach = bbFlowerReachOf(bbIntakeKindOf(rob.spec), bbRampSettled(rob, world.time));
   if (!reach) return false; // a sweeper, or a ramp not yet settled: nothing to reach with
-  const i = bbFlowerAtIntake(rob, reach, { pre6: importSideRollersPre6(world), twoD: true });
-  if (i === null) return false;
+  const hit = bbFlowerAtIntakeMouth(rob, reach, { pre6: importSideRollersPre6(world), twoD: true });
+  if (!hit) return false;
+  const i = hit.i;
   const flower = bb.flowers[i];
   const { id } = flowerRetrieve(flower.stack, kindOf);
   if (id === null) return false;
   const ball = ballById.get(id);
   if (!ball) return false;
   if (!bbBites(reach.z[0], reach.z[1], ball.z, BB_POLLEN_R)) return false;
+  // ...and a mouth that is still folded up has nothing down there to take it with
+  if (!bbStageTakes(rob, bbEdgeOfNormal(hit.ax.n), ball.z + BB_POLLEN_R, world.time)) return false;
   const was = ball.state;
   ball.state = { kind: 'ground' };
   if (!capturePollen(world, rob, ball)) {
@@ -1220,6 +1237,45 @@ function bbRampSwingStep2d(world: World, rob: RobotState): void {
     const elapsed = world.time - (rob.bbRampAt ?? world.time);
     bbRampReverse(rob, world.time, elapsed);
   }
+}
+
+/** a wall or another robot leaning on the intake's outline is not in its way (in) */
+const STAGE_ROOM_SLACK_2D = 0.08;
+
+/**
+ * THE INTAKES COME DOWN FOR THE START, 2D's half (`intakeStage.ts`; `intakeStages3d` is the 3D one). Right after the
+ * robots' solve. A folded mouth is drawn in from the footprint (`robotExtents`) and grows it back when it comes down,
+ * so it waits until that band is clear of the walls, the structures and every other robot. Robots are asked in
+ * `world.robots` order and each sees what the one before it did, so of two nose to nose the first goes.
+ *
+ * ⚠️ THE TWO FLANKS GO TOGETHER. The 2D footprint is as wide to the left as to the right (`robotExtents().half`), so
+ * one flank down widens both, and pushed a robot 0.7 in off the wall its other flank was folded against.
+ */
+export function intakeStages2d(world: World): void {
+  const running = bbDeployed(world);
+  for (const r of world.robots) {
+    if (!r.bbStage) continue;
+    const rules = bbStageRules(r.spec);
+    bbStageTick(r, running, world.time, (i) => (rules[i].edge === 'left' || rules[i].edge === 'right' ? stageBandClear(world, r, 'left') && stageBandClear(world, r, 'right') : stageBandClear(world, r, rules[i].edge)), false);
+  }
+}
+
+/** is the band a lowered mouth on `edge` adds to the footprint clear? */
+function stageBandClear(world: World, r: RobotState, edge: BbEdge): boolean {
+  const k = STAGE_ROOM_SLACK_2D;
+  const now = robotExtents(r);
+  const down = bbFootprint(r.spec);
+  const [hl, hw] = [r.spec.length / 2, r.spec.width / 2];
+  const [x0, x1, y0, y1] =
+    edge === 'front' ? [hl, down.front, -now.half, now.half]
+    : edge === 'back' ? [-down.rear, -hl, -now.half, now.half]
+    : edge === 'left' ? [-now.rear, now.front, hw, down.half]
+    : [-now.rear, now.front, -down.half, -hw];
+  const band = polyAtPose([{ x: x0 + k, y: y0 + k }, { x: x1 - k, y: y0 + k }, { x: x1 - k, y: y1 - k }, { x: x0 + k, y: y1 - k }], r.pos, dcos(r.heading), dsin(r.heading));
+  if (band.some((c) => Math.abs(c.x) > BB_HALF_X || Math.abs(c.y) > BB_HALF_Y)) return false;
+  const axes = [rot({ x: 1, y: 0 }, r.heading), rot({ x: 0, y: 1 }, r.heading)];
+  if (biobuzzColliders.statics.some((s) => bbSatOverlap(band, { x0: s.tx - s.hx, x1: s.tx + s.hx, y0: s.ty - s.hy, y1: s.ty + s.hy }, axes))) return false;
+  return !world.robots.some((o) => o !== r && polysOverlap(band, o.spec.imported ? robotHullWorld(o) : robotCorners(o)));
 }
 
 /**
@@ -1330,24 +1386,64 @@ export function bbTurretShotEnters(
   trace?: BbFlightTrace,
 ): boolean {
   const rel = bbTurretRelease(r, which, speed);
-  // FROM `rel.z`, NOT `BB_LAUNCH_Z0`: a turret's muzzle is the hood lip and it drops as the
+  // FROM `rel.z`: a turret's muzzle is the hood lip and it drops as the
   // barrel elevates. Predicting from the wrong height is predicting a different shot.
-  return bbFlightEnters(hive, r.alliance, rel.origin, rel.z, rel.vel, dt, trace);
+  return bbFlightEnters(hive, r.alliance, rel.origin, rel.z, rel.vel, dt, trace, shotSpin(r.spec));
 }
 
 /**
  * WOULD A FIXED LAUNCHER'S SHOT GO IN — the release it would make NOW (`bbFixedRelease`, at the
- * speed the wheel is turning this tick) run forward through the flight stage. Stage 5b, 3D's stage
- * 11 and `shotPath.ts` all ask this one predicate, the `bbTurretShotEnters` rule.
+ * speed the wheel is turning this tick, or `speed` on a launcher that solves its own) run forward
+ * through the flight stage. Stage 5b, 3D's stage 11 and `shotPath.ts` all ask this one predicate,
+ * the `bbTurretShotEnters` rule.
  */
 export function bbFixedShotEnters(
   hive: BiobuzzState['hives'][Alliance],
   r: RobotState,
   dt: number,
   trace?: BbFlightTrace,
+  speed: number = flyExitSpeed(r),
 ): boolean {
-  const rel = bbFixedRelease(r, flyExitSpeed(r));
-  return bbFlightEnters(hive, r.alliance, rel.origin, rel.z, rel.vel, dt, trace);
+  const rel = bbFixedRelease(r, speed);
+  return bbFlightEnters(hive, r.alliance, rel.origin, rel.z, rel.vel, dt, trace, shotSpin(r.spec));
+}
+
+/** how close that is, rad: half a degree. At 82° one more is 4 in of range */
+const HOOD_SETTLED = 0.01;
+
+/**
+ * IS A ONE-SPEED LAUNCHER'S HOOD WHERE THE SHOT NEEDS IT? Its speed is given, so on the way to the angle
+ * it passes a flat arc that the forward run says enters and that clips the HIVE's front in 3D: the first
+ * ball of every load missed. A launcher that solves its speed too has the speed for the angle it is at.
+ */
+export function bbHoodSettled(r: RobotState, pitch: number): boolean {
+  return !r.spec.flywheel || Math.abs(bbFixedPitch(r) - pitch) < HOOD_SETTLED;
+}
+
+/**
+ * STAGE 5b FOR A FIXED LAUNCHER, both pipelines (2D's `updateBiobuzz` and 3D's
+ * `elements3dAimAndLaunch`): tilt the hood one tick toward the shot, and answer whether the release it
+ * would make now lands. One on a setpoint wheel has nothing to tilt or solve.
+ */
+export function bbFixedShot(
+  hive: BiobuzzState['hives'][Alliance] | null,
+  r: RobotState,
+  target: ScoreTarget,
+  asking: boolean,
+  dt: number,
+): BbShot {
+  if (!bbFixedTilts(r.spec)) {
+    return { target, speed: [], lands: [asking && !!hive && bbFixedShotEnters(hive, r, dt)] };
+  }
+  const sol = bbFixedSolution(r, target);
+  bbSlewTurret(r, null, sol.pitch, dt);
+  // a one-speed wheel under a tilting hood leaves at what the wheel is turning now
+  const speed = r.spec.flywheel ? flyExitSpeed(r) : sol.speed;
+  return {
+    target,
+    speed: [speed],
+    lands: [asking && !!hive && sol.reachable && bbHoodSettled(r, sol.pitch) && bbFixedShotEnters(hive, r, dt, undefined, speed)],
+  };
 }
 
 /** one band per BUILD (`bbFixedBand`) — a pure function of the spec, measured once */
@@ -1358,7 +1454,8 @@ const FIXED_BAND_CACHE = new Map<string, readonly [number, number] | null>();
  * cell's mouth axis, the robot facing it, parked, the wheel at its first setpoint) from which the
  * shot enters a settled up-cell: the run nearest the cell, or `null` when it scores from nowhere.
  * Measured by running `bbFixedShotEnters` itself at every inch, so it is the fire gate's own
- * answer and not a second ballistics. The AI stands in it (`ai/policy.ts`); smoke prints it.
+ * answer and not a second ballistics. A launcher that solves its own shot is asked with its hood
+ * already on the solution. The AI stands in it (`ai/policy.ts`); smoke prints it.
  *
  * Cached per build, keyed on everything the release reads. Pure, so the cache cannot make two
  * machines disagree.
@@ -1366,7 +1463,7 @@ const FIXED_BAND_CACHE = new Map<string, readonly [number, number] | null>();
 export function bbFixedBand(spec: RobotSpec): readonly [number, number] | null {
   const l = bbLauncherOf(spec, BB_HOOD_DEFAULT_DEG);
   if (l.kind !== 'fixed') return null;
-  const key = JSON.stringify([spec.length, spec.width, l, spec.flywheel, spec.imported?.hull, spec.imported?.mech, spec.imported?.heightIn]);
+  const key = JSON.stringify([spec.length, spec.width, l, spec.flywheel, spec.imported?.hull, spec.imported?.mech, spec.imported?.heightIn, spec.sandbox, bbBodyLift(spec)]);
   const hit = FIXED_BAND_CACHE.get(key);
   if (hit !== undefined) return hit;
   const hive: BiobuzzState['hives'][Alliance] = { up: 'north', contents: [], tips: 0, tipping: 0, released: false };
@@ -1397,7 +1494,14 @@ export function bbFixedBand(spec: RobotSpec): readonly [number, number] | null {
       angVel: 0,
       flyRpm: rpm,
     } as unknown as RobotState;
-    if (bbFixedShotEnters(hive, r, C.SIM_DT)) {
+    let speed: number | undefined;
+    if (bbFixedTilts(spec)) {
+      const sol = bbFixedSolution(r, cell);
+      r.bbTurretPitch = sol.pitch;
+      r.heading = sol.heading;
+      speed = sol.reachable ? sol.speed : 0;
+    }
+    if (bbFixedShotEnters(hive, r, C.SIM_DT, undefined, speed)) {
       if (lo < 0) lo = d;
       hi = d;
     } else if (lo >= 0) {
@@ -1474,6 +1578,7 @@ export function bbFlightEnters(
   vel: Vec3,
   dt: number,
   trace?: BbFlightTrace,
+  spin = 0,
 ): boolean {
   if (!(dt > 0)) return false;
   const b = { pos: { x: pos.x, y: pos.y }, vel: { x: vel.x, y: vel.y } } as Artifact;
@@ -1487,6 +1592,7 @@ export function bbFlightEnters(
     b.pos.y += b.vel.y * dt;
     zz += vz * dt;
     vz -= C.GRAVITY * dt;
+    if (spin) vz = spinStep(b.vel, vz, spin, dt);
     clampPollenToWalls(b);
     if (trace && i % trace.every === 0) traceWrite(trace, b.pos.x, b.pos.y, zz);
     if (hiveAccepts(hive, owner, b.pos, zz, { x: b.vel.x, y: b.vel.y, z: vz })) {
@@ -1555,17 +1661,60 @@ export function bbAimAssist(
   cmd: RobotCommand,
   enabled: boolean,
 ): number | null {
-  if (!enabled || !cmd.fire || !r.aimAssist) return null;
+  if (!enabled || !r.aimAssist) return null;
+  if (r.spec.sandbox?.turret && bbIsTurreted(bbLauncherOf(r.spec, BB_HOOD_DEFAULT_DEG))) {
+    // the target stage 5b puts the turret on: a held PASS wins over fire there, so it does here
+    return cmd.fire || cmd.bbPass ? bbTurretStopAssist(r, bbAimTarget(world, r, !!cmd.bbPass)) : null;
+  }
+  if (!cmd.fire) return null;
   // a replay recorded before `SIM_PATCH` 4 keeps the fixed launcher's old aim: led by the muzzle's
   // spin velocity too, and the dumper's P-controller dead-banded at `BB_FIXED_AIM_TOL_PRE4`
   const pre4 = !C.simPatchAtLeast(world, 4);
-  const want = bbAimHeading(r, bbAimTarget(world, r), pre4);
+  const target = bbAimTarget(world, r);
+  const want = bbAimHeading(r, target, pre4);
   if (want === null) return null; // turreted: the turret does this
   const err = wrapAngle(want - r.heading);
   const fixed = bbLauncherOf(r.spec, BB_HOOD_DEFAULT_DEG).kind === 'fixed';
   if (fixed && !pre4) return fixedAimTurn(r, err);
   if (Math.abs(err) < (fixed ? BB_FIXED_AIM_TOL_PRE4 : BB_AIM_TOL)) return 0; // lined up — hold still rather than hunt
   return clamp(err * BB_AIM_GAIN, -1, 1);
+}
+
+/**
+ * THE TURN FOR A TURRET WITH STOPS (a sandbox robot's): enough to bring the target inside its travel, or
+ * `null` when it is there already and the heading is the driver's.
+ *
+ * The yaw asked about is the turret's OWN solution (`bbTurretSolution`), not the bearing from the chassis
+ * centre. The two differ by the turret's offset and by the lead. Standing still that is worth little (over
+ * a grid of mounts, stops and distances the two score the same); driving past, about one shot in eight.
+ *
+ * A DOUBLE turret has two solutions and one chassis. Only a turret with something to fire is asked (both
+ * when the hopper is empty), and where the travel holds both the turn is to the middle of the pair. Where
+ * it cannot hold both, turret 0's is the answer until turret 0 is empty, never one and then the other.
+ */
+function bbTurretStopAssist(r: RobotState, target: ScoreTarget): number | null {
+  const travel = turretTravel(r.spec);
+  if (!travel) return null;
+  const launcher = bbLauncherOf(r.spec, BB_HOOD_DEFAULT_DEG);
+  const loaded = (which: 0 | 1): boolean => bbFedElement(r, launcher, which) !== undefined;
+  // for the chassis STANDING on its heading: led by the spin of its own turn as well, the answer moves
+  // against the turn and the robot hunts (what `pre4` was, for a fixed launcher)
+  const still: RobotState = { ...r, angVel: 0 };
+  const a = bbTurretSolution(still, target, 0);
+  const b = bbTurretSolution(still, target, 1); // null on a single turret
+  const first = b && loaded(1) && !loaded(0) ? b : a;
+  if (!first) return null;
+  let yaw = first.yaw;
+  let spread = 0;
+  if (a && b && loaded(0) === loaded(1)) {
+    const apart = wrapAngle(b.yaw - a.yaw) / 2;
+    if (Math.abs(apart) <= travel.half) {
+      yaw = a.yaw + apart;
+      spread = Math.abs(apart);
+    }
+  }
+  const past = turretStopTurn(r.spec, r.heading, yaw, spread);
+  return past === 0 ? null : fixedAimTurn(r, past);
 }
 
 /** the two DECODE-only exemption sets `solveArtifacts` takes, empty for BIOBUZZ and shared

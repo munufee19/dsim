@@ -69,6 +69,8 @@ export interface StorageKeyEntry {
 export const SETTINGS_KEY = 'decodesim.settings.v1';
 /** light / dark / follow-the-OS (`src/theme.ts`, and `index.html`'s first-paint stamp) */
 export const THEME_KEY = 'decodesim.theme';
+/** winter decor on/off (`src/winter.ts`, and `index.html`'s first-paint stamp). Absent means not asked yet, and on */
+export const WINTER_KEY = 'decodesim.winter';
 /** 3D quality preset — a property of THIS machine's GPU, so never an account setting */
 export const GRAPHICS_KEY = 'decodesim.graphics';
 /** 2D or 3D renderer, per device. `.v2` since the default moved to 3D (2026-09-23): a new key
@@ -91,6 +93,8 @@ export const CHUNK_RELOAD_KEY = 'decodesim.chunkReload';
 export const ANALYTICS_KEY = 'decodesim.analytics';
 /** which games’ tutorials this device has finished, exited or turned down (comma-separated ids; legacy `1` = all) */
 export const TUTORIAL_SEEN_KEY = 'decodesim.tutorial.v1';
+/** first-time setup: `pending` until it is finished or skipped, then `done` */
+export const SETUP_KEY = 'decodesim.phoneSetup.v1';
 /** the Chain Reaction "unofficial game" disclaimer has been dismissed */
 export const CHAIN_DISCLAIMER_KEY = 'decodesim.chainDisclaimer.v2';
 /** which in-app announcements have been read (the last 200 ids) */
@@ -103,6 +107,8 @@ export const ACTIVE_GAME_KEY = 'decodesim.activeGame.v1';
 export const STAGED_MATCH_KEY = 'decodesim.stagedMatch.v1';
 /** index of your solo practice runs. Each run's log sits at `PRACTICE_RUNS_KEY.<id>` */
 export const PRACTICE_RUNS_KEY = 'decodesim.practice.v1';
+/** your best solo practice score per game, which outlives the ten runs kept above */
+export const PRACTICE_BEST_KEY = 'decodesim.practiceBest.v1';
 /** pace curves: what a reference run had scored at each point on the clock (`src/ui/pace`) */
 export const PACE_CURVES_KEY = 'decodesim.paceCurves.v1';
 /** index of self-hosted matches awaiting upload. Bodies at `LAN_RUNS_KEY.<id>` */
@@ -127,6 +133,8 @@ export const IMPORT_VISUALS_KEY = 'decodesim.importVisuals';
 export const IMPORT_SHARE_KEY = 'decodesim.shareImportLook';
 /** Home's player and game counts as last fetched, shown until the fresh ones land (`HomeMenu.tsx`) */
 export const HOME_STATS_KEY = 'decodesim.homeStats.v1';
+/** a phone: the mode picked last in each game, which Play starts (`src/ui/playModes.ts`) */
+export const LAST_MODE_KEY = 'decodesim.lastMode.v1';
 /** the reward grants a toast has already announced on this device, so a reload does not repeat one (`src/eventToasts.ts`) */
 export const TOASTS_SEEN_KEY = 'decodesim.toastsSeen.v1';
 /** the board Leaderboards last showed, per game, so a bare `/records` opens on it (`src/ui/boardMemory.ts`) */
@@ -186,6 +194,13 @@ export const STORAGE_KEYS: readonly StorageKeyEntry[] = [
       'Your solo practice runs: score, length, and the input log that reproduces the run. Solo practice runs on this device with no server watching it, so this is the only copy until you sign in.',
     retention:
       'The last 10 are kept; the oldest goes first past that. Deleting a run removes it at once.',
+  },
+  {
+    key: PRACTICE_BEST_KEY,
+    storage: 'local',
+    category: 'necessary',
+    purpose: 'Your best solo practice score in each game, for the results screen.',
+    retention: 'Until you clear your browser data.',
   },
   {
     key: ROBOT_LIBRARY_DB,
@@ -320,6 +335,13 @@ export const STORAGE_KEYS: readonly StorageKeyEntry[] = [
     retention: 'Until you clear your browser data. Replaced each time the home page loads the counts.',
   },
   {
+    key: LAST_MODE_KEY,
+    storage: 'local',
+    category: 'preference',
+    purpose: 'On a phone, the mode you picked last in each game, so Play starts it again.',
+    retention: 'Until you clear your browser data.',
+  },
+  {
     key: IMPORT_SHARE_KEY,
     storage: 'local',
     category: 'preference',
@@ -390,11 +412,25 @@ export const STORAGE_KEYS: readonly StorageKeyEntry[] = [
     retention: 'Until you clear your browser data.',
   },
   {
+    key: WINTER_KEY,
+    storage: 'local',
+    category: 'preference',
+    purpose: 'Whether you want the winter decorations, once you have picked.',
+    retention: 'Until you clear your browser data.',
+  },
+  {
     key: TOASTS_SEEN_KEY,
     storage: 'local',
     category: 'preference',
     purpose:
       'Which unlocked badges a corner notice has already told you about, as a list of the last 50 reward ids, so a reload does not tell you again.',
+    retention: 'Until you clear your browser data.',
+  },
+  {
+    key: SETUP_KEY,
+    storage: 'local',
+    category: 'preference',
+    purpose: 'Whether you have finished or skipped the first-time setup on this device, so it is not shown again.',
     retention: 'Until you clear your browser data.',
   },
   {

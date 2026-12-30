@@ -7,6 +7,7 @@ import {
   type AuthFlowResult,
 } from '../lib/authFlows';
 import { AuthDisabled } from './AuthDisabled';
+import { PhoneSimple } from './PhonePage';
 import { AuthPanel } from './AuthPanel';
 import { ENTRY_TOKEN } from './entryToken';
 
@@ -34,8 +35,8 @@ import { ENTRY_TOKEN } from './entryToken';
  * pretending to be signed in. The modal opens right here, so it is one click
  * rather than a trip back through the menu.
  */
-export function AccountReset({ onAccount }: { onAccount: () => void }) {
-  return (
+export function AccountReset({ onAccount, phone = false }: { onAccount: () => void; phone?: boolean }) {
+  const body = (
     <>
       <h1 className="ds-h1">Reset your password</h1>
       {!authEnabled ? (
@@ -47,6 +48,8 @@ export function AccountReset({ onAccount }: { onAccount: () => void }) {
       )}
     </>
   );
+  // a phone opens this from an email, held either way: one plain column, with its own way back
+  return phone ? <PhoneSimple onBack={onAccount}>{body}</PhoneSimple> : body;
 }
 
 /** no token on the URL ⇒ offer to send one. Same neutral answer as the modal. */

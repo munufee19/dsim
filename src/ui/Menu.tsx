@@ -1,7 +1,8 @@
-import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { PhonePick } from './PhonePick';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GameSettings } from '../types';
 import type { DrivetrainType, RobotSpec } from '../types';
-import { MAX_SAVED_ROBOTS, ROBOT_PRESETS, CHASSIS_COLORS, CHASSIS_COLOR_KEYS, chassisFill } from '../config';
+import { MAX_SAVED_ROBOTS, CHASSIS_COLORS, CHASSIS_COLOR_KEYS, chassisFill } from '../config';
 import {
   ACCENT_KEYS,
   DECAL_KEYS,
@@ -18,81 +19,43 @@ import {
 } from '../cosmetics';
 import { useAds } from '../ads/AdsProvider';
 import { PLATE_FONTS, loadPlateFont } from '../plateFonts';
-import { CHAIN_PRESETS } from '../games/chain/config';
-import { intakeMountOf, shooterMountOf } from '../games/chain/mounts';
 import { butterflyTankRpm, butterflyTankRpmLimits, driveParams, rpmLimits } from '../sim/drivetrain';
-import { coerceSpec, coerceAssists, PLAYER_ASSISTS } from '../sim/spawn';
-import { RobotPreview } from './RobotPreview';
-import { ChainRobotPreview } from '../games/chain/RobotPreview';
+import { coerceAssists, PLAYER_ASSISTS } from '../sim/spawn';
 import { moduleFor } from '../games';
+import type { GameId } from '../games/types';
 import { DRIVETRAIN_LABELS, teamLine } from './robotLabels';
 import { ZERO_POWER_CHOICES, ZERO_POWER_LABEL } from './labelData';
 import { zeroPowerOf } from '../sim/zeroPower';
 import { BuildLine } from './BuildLine';
 import { RobotCard } from './RobotCard';
+import { RobotPicker } from './RobotPicker';
+import { RobotSchematic, RobotThumb } from './RobotThumb';
+import { presetRobot, presetsOf, specMatches, withRobot } from './robotPresets';
 import { Marquee } from './Marquee';
 import { OptRow, ToggleRow } from './OptRow';
 import { BuiltinMechRows } from './builderMechs';
+import type { BuilderPart } from '../games/module';
+import { PhoneBuilder } from './PhoneBuilder';
 import { useLibrary } from '../robotImport/ui/useLibrary';
 import { importerEnabled } from '../seasonVisibility';
 import { answersFor, libraryEntryFor, sameImportedRobot } from '../robotImport/libraryIds';
 import { ImportedPanel, ImportedRow, useImportedActions, useRobotNotice } from '../robotImport/ui/ImportedRobots';
 import { removeSavedRobot } from './savedRobots';
-import { defaultSpecFor } from '../settings';
+import { coercePlayerSpec, defaultSpecFor } from '../settings';
 import { FootprintSvg } from './FootprintSvg';
 import { polyBounds as importBox } from '../sim/imported';
 import { handOffFiles } from '../robotImport/ui/handoff';
 import { PAGE_COPY as IMPORT_COPY } from '../robotImport/ui/pageCopy';
+import { DialField } from './DialField';
 import { rangeFill } from './rangeFill';
-import { flywheelEq } from '../sim/flywheelSpec';
+import { RobotKindRow, SandboxTuneRows, SandboxWheelRow } from './SandboxRows';
+import { carrySandboxKept, withAssists } from './sandboxKept';
+import { isUnrankedSpec } from '../net/unranked';
 import { starPoints } from '../render/drawRobot';
-
-/** does the current spec exactly match a preset? (value compare) */
-/** a preset match is about the BUILD only — name/team/number are the player's
- * own identity, never copied from (or compared against) a preset. */
-function specMatches(a: RobotSpec, b: RobotSpec): boolean {
-  return (
-    a.length === b.length &&
-    a.width === b.width &&
-    a.intake === b.intake &&
-    a.massLb === b.massLb &&
-    a.drivetrain === b.drivetrain &&
-    a.driveRpm === b.driveRpm &&
-    (a.tankRpm ?? 0) === (b.tankRpm ?? 0) &&
-    zeroPowerOf(a) === zeroPowerOf(b) &&
-    a.flywheelInertia === b.flywheelInertia &&
-    a.canSort === b.canSort &&
-    // the launcher: turret or fixed, its hood and its flywheel (all absent on a turret build)
-    (a.launcher ?? 'turret') === (b.launcher ?? 'turret') &&
-    a.hoodDeg === b.hoodDeg &&
-    flywheelEq(a.flywheel, b.flywheel)
-  );
-}
 
 /** a saved slot is the active one when the whole robot matches (identity + build) */
 function sameRobot(a: RobotSpec, b: RobotSpec): boolean {
   return specMatches(a, b) && a.name === b.name && a.teamName === b.teamName && a.teamNumber === b.teamNumber;
-}
-
-/** Chain Reaction preset match: the shared drivetrain/size/mass/rpm build PLUS the
- * CR-specific loadout (archetype, intake design, storage, clearance). Flywheel inertia
- * is ignored (CR doesn't use it). */
-function chainSpecMatches(a: RobotSpec, b: RobotSpec): boolean {
-  return (
-    a.length === b.length &&
-    a.width === b.width &&
-    a.massLb === b.massLb &&
-    a.drivetrain === b.drivetrain &&
-    a.driveRpm === b.driveRpm &&
-    (a.tankRpm ?? 0) === (b.tankRpm ?? 0) &&
-    zeroPowerOf(a) === zeroPowerOf(b) &&
-    (a.scoreMode ?? 'turret') === (b.scoreMode ?? 'turret') &&
-    (a.chainIntake ?? 'sweeper') === (b.chainIntake ?? 'sweeper') &&
-    intakeMountOf(a) === intakeMountOf(b) &&
-    shooterMountOf(a) === shooterMountOf(b) &&
-    (a.ballStorage ?? 0) === (b.ballStorage ?? 0) &&
-    (a.groundClearance ?? 0) === (b.groundClearance ?? 0)
-  );
 }
 
 interface Props {
@@ -102,6 +65,11 @@ interface Props {
   onImport?: (id?: string) => void;
   /** to the Play page with this robot */
   onPlay?: () => void;
+  /** opened over a match that takes a standard robot only (`MatchStrategy`): no Robot type row, and no
+   *  saved sandbox or imported robot to load */
+  standardOnly?: boolean;
+  /** a phone's own page, held sideways (`PhoneBuilder.tsx`) */
+  phone?: { onBack: () => void; onDrive: () => void };
 }
 
 /**
@@ -122,7 +90,7 @@ const EARN_HINT: Record<string, string> = {
 function lockReason(id: CosmeticId, supporter: boolean, earned: readonly string[]): string | undefined {
   if (cosmeticAllowed(id, supporter, earned)) return undefined;
   if (cosmeticTier(id) !== 'earned') return 'Supporter perk';
-  return EARN_HINT[id] ?? 'Earned — see Career';
+  return EARN_HINT[id] ?? 'Earned. See Achievements';
 }
 
 /** one swatch button, shared by all five axis rows below: same size, hover, ring and
@@ -437,19 +405,23 @@ function CosmeticsRows({
  * identity stay in Account. Matches start from `ModeSelect` — there is
  * deliberately no "start match" here.
  */
-export function Menu({ settings, onChange, onImport, onPlay }: Props) {
+export function Menu({ settings, onChange, onImport, onPlay, standardOnly = false, phone }: Props) {
   const set = (patch: Partial<GameSettings>) => onChange({ ...settings, ...patch });
   // Apply a fully-formed spec. ASSISTS RIDE THE ROBOT, so the ACTIVE assists always
   // re-mirror from the incoming spec — loading a preset or a saved robot (or switching
   // games, via switchGame) brings that robot's own drive frame + automation with it.
   // Used by the drivetrain buttons, the intake/slider edits (via setSpec), and loads.
-  const applySpec = (next: RobotSpec) => {
+  const putSpec = (next: RobotSpec) => {
     onChange({
       ...settings,
       spec: next,
       assists: coerceAssists(next.assists, PLAYER_ASSISTS),
     });
   };
+  // A LOADED robot (a preset, a saved robot, an import) goes through the same door as an edited one
+  // (`coercePlayerSpec`). A preset card is a literal, and one carrying a number a standard robot may
+  // not have would play by it until the first edit took it off.
+  const applySpec = (next: RobotSpec) => putSpec(coercePlayerSpec(next, undefined, settings.game));
   // any spec edit RE-CLAMPS all coupled values (mass floor moves with drivetrain +
   // flywheel inertia; rpm ceiling with drivetrain; length with the intake preset)
   const setSpec = (patch: Partial<GameSettings['spec']>) => {
@@ -461,25 +433,25 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
     // it is length-capped on save, not mid-keystroke.
     const merged = { ...settings.spec, ...patch };
     const next: GameSettings['spec'] = {
-      ...coerceSpec(merged, undefined, settings.game),
+      ...coercePlayerSpec(merged, undefined, settings.game),
       name: merged.name,
       teamName: merged.teamName,
     };
-    applySpec(next);
+    carrySandboxKept(settings.game, settings.spec, next);
+    putSpec(next); // not `applySpec`: that would trim the text mid-keystroke
   };
-  // an assist edit writes ONTO THE ROBOT (`spec.assists`) and mirrors to the active
-  // `assists`, so the choice is saved with the build — it rides saved-robot slots, the
-  // per-game loadout, and account sync, instead of being a separate global preference.
-  const setAssist = (patch: Partial<GameSettings['assists']>) => {
-    const merged = { ...settings.assists, ...patch };
-    onChange({
-      ...settings,
-      spec: { ...settings.spec, assists: merged },
-      assists: merged,
-    });
-  };
+  const setAssist = (patch: Partial<GameSettings['assists']>) => onChange(withAssists(settings, patch));
 
   const spec = settings.spec;
+  /** THE PAGE'S HALF: a robot that is still a preset (a new player's) or an import (the importer lands
+   *  here with its notice) opens on the picker, a player's own build on its settings. Play's Edit always asks for the build (`showRobotBuild`). */
+  const [view, setView] = useState<RobotView>(() => {
+    const { list, matches } = presetsOf(settings.game);
+    return askedView ?? (spec.imported || list.some((p) => matches(spec, p)) ? 'pick' : 'build');
+  });
+  useEffect(() => {
+    askedView = null;
+  }, []);
   // ---- IMPORTED ROBOTS (the CAD importer, `src/robotImport/`): this device's library for this
   // game, the actions on it, and the one-line notice the importer leaves after a save. None of it
   // where the importer is closed (`importerEnabled`): the library is not read and the row is not
@@ -496,11 +468,6 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
   // the account synced the new spec): then its model and pictures are not this robot's any more
   const importedStale = !!importedEntry && !!spec.imported && !sameImportedRobot(importedEntry.spec.imported, spec.imported);
   const importedThumb = importedEntry && !importedStale ? library.thumbs[importedEntry.id] : undefined;
-  // the shooter-specific build controls (intake preset, flywheel inertia, color
-  // sorter) are DECODE concepts — hidden for the Chain Reaction shell, whose real
-  // intakes/config arrive with its rules. The shared chassis controls
-  // (drivetrain/size/mass/rpm) stay for every game.
-  const isDecode = settings.game === 'decode';
   // MODULE UI SLOTS. A game that fills one of these gets its own panel/schematic
   // instead of an `isDecode` arm; both current games fill neither, so every branch
   // below is exactly the one that was there before the slots existed.
@@ -508,43 +475,17 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
   const Preview = mod.Preview;
   const Builder = mod.Builder;
   const DrivingRows = mod.DrivingRows;
-  // the saved-robot card's THUMBNAIL, when the game draws one: BIOBUZZ renders the build on the
-  // 3D view. DECODE and CR draw none, and their cards are the name and the build line.
-  const SavedThumb = mod.savedThumb;
-  /** the game's 2D schematic of a build — the hero's picture and a saved card's, one spelling. TWO
-   * components, not one with a `chain` flag: DECODE's schematic is main's, untouched, and Chain
-   * Reaction's is its own, so work on one game's mechanisms can never change how the other's robot
-   * looks. A game with a `Preview` slot draws its own (BIOBUZZ's, without `allow3d`, is 2D). */
-  const preview2d = (s: RobotSpec, size: number) =>
-    Preview ? (
-      <Preview spec={s} size={size} alliance={settings.alliance} caption={false} />
-    ) : isDecode ? (
-      <RobotPreview spec={s} size={size} caption={false} />
-    ) : (
-      <ChainRobotPreview spec={s} size={size} caption={false} />
-    );
   // slider envelopes come from the SAME limit functions coerceSpec clamps with,
   // in the same dependency order (intake → size, drivetrain → rpm, drivetrain ×
   // inertia → mass), so the UI and the validator can never disagree. The SIZE and MASS
   // envelopes moved with the frame sliders into `builderMechs.tsx`.
-  const { min: minRpm, max: maxRpm } = rpmLimits(spec.drivetrain);
+  const { min: minRpm, max: maxRpm } = rpmLimits(spec.drivetrain, !!spec.sandbox);
   // BUTTERFLY carries two independently geared wheel sets, so it gets a SECOND rpm slider.
   // The traction set runs the torque-biased tank envelope, which tops out lower.
   const isButterfly = spec.drivetrain === 'butterfly';
-  const { min: minTankRpm, max: maxTankRpm } = butterflyTankRpmLimits();
+  const { min: minTankRpm, max: maxTankRpm } = butterflyTankRpmLimits(!!spec.sandbox);
   const tankRpmValue = butterflyTankRpm(spec);
   const dp = driveParams(spec);
-  // The builder shows DECODE robot presets or CR archetype presets per the active game —
-  // unless the game FILLS THE SLOT, which is the only way a third game gets its own. The
-  // two-valued form below is not a safe default for a game that fills neither branch: it is
-  // an `else`, so BIOBUZZ was being offered Chain Reaction's robots under Chain Reaction's
-  // labels. `mod.presets ? <slot> : <existing branch, unchanged>` — see `games/module.ts`.
-  const gamePresets = mod.presets;
-  const presets = gamePresets ? gamePresets.list : isDecode ? ROBOT_PRESETS : CHAIN_PRESETS;
-  const presetMatches = gamePresets ? gamePresets.matches : isDecode ? specMatches : chainSpecMatches;
-  // how many leading cards are real robots rather than archetype demos; each gets a "Real robot"
-  // badge. 0 ⇒ none (every current non-slot game is one or the other).
-  const realPresets = gamePresets?.realCount ?? 0;
   // THE HERO'S NUMBERS: how this build drives, what it weighs and how big it is. A fixed six,
   // in every game, so the grid is the same shape whatever a season contributes. The build's
   // WORDS (drivetrain, mechanisms) are the line under the team — `BuildLine`, which reads the
@@ -572,6 +513,7 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
 
   // ---- the player's SAVED robot library (their own full robots, up to 3) ----
   const savedRobots = settings.savedRobots;
+  const canLoad = (r: RobotSpec): boolean => !standardOnly || !isUnrankedSpec(r);
   const alreadySaved = savedRobots.some((r) => sameRobot(spec, r));
   const onSlot = spec.imported ? -1 : savedRobots.findIndex((r) => sameRobot(spec, r));
   if (onSlot >= 0) editingSaved.set(settings.game, onSlot);
@@ -597,7 +539,7 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
     // THE ROBOT BEING DRIVEN MOVES OFF IT: the next saved robot, else the default preset's build under
     // a fresh player's name, not under the deleted robot's own.
     // Driving on with the deleted build left it in Play's strip as a card of its own
-    const out = removeSavedRobot(savedRobots, i, !spec.imported && !!gone && sameRobot(spec, gone), presetBuildFor(settings, defaultSpecFor(settings.game)));
+    const out = removeSavedRobot(savedRobots, i, !spec.imported && !!gone && sameRobot(spec, gone), presetRobot(settings, presetsOf(settings.game).first, defaultSpecFor(settings.game)));
     const e = editingSaved.get(settings.game);
     if (e === i) editingSaved.delete(settings.game);
     else if (e !== undefined && e > i) editingSaved.set(settings.game, e - 1);
@@ -611,6 +553,338 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
     else editingSaved.delete(settings.game);
     onChange({ ...settings, savedRobots: out.saved, spec: out.select, assists: coerceAssists(out.select.assists, PLAYER_ASSISTS) });
   };
+
+  // the page's rows, each drawn once here: the desktop page stacks them and a phone puts them in tabs
+  const stats = (
+    <dl className="ds-hero-stats">
+      {heroStats.map(([label, value, unit]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>
+            {value}
+            <span className="u">{unit}</span>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+  const savedRow = (
+    <>
+      {/* ONE CARD SYSTEM for both rows (`RobotCard`): a name, a team when there is one, and
+          one build line. `.robots` is an auto-FILL grid, so a lone saved robot is one card
+          wide, the width of a preset, instead of a slab across the whole panel. */}
+      {savedRobots.some(canLoad) && (
+        <div className="ds-field">
+          <span className="cap">
+            Saved{' '}
+            <span className="val">
+              {savedRobots.length}/{MAX_SAVED_ROBOTS}
+            </span>
+          </span>
+          <div className="ds-opts robots">
+            {savedRobots.map((r, i) => canLoad(r) && (
+              <RobotCard
+                key={i}
+                spec={r}
+                game={settings.game}
+                on={!spec.imported && sameRobot(spec, r)}
+                team={teamLine(r)}
+                // A PICTURE ON EVERY SAVED ROBOT, in every game (owner, 2026-09-23). The card's left
+                // column; it never replaces the line.
+                thumb={<RobotThumb spec={r} game={settings.game} alliance={settings.alliance} />}
+                // a pick loads it into Build below, whose first fields are its name and team
+                onPick={() => applySpec({ ...r })}
+                onDelete={() => deleteSavedRobot(i)}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+    </>
+  );
+  /* IMPORTED ROBOTS: here wherever the importer is open, because it is where an import starts. Empty,
+     it is the "Import a robot" card alone. */
+  const importRow = importerOn && !standardOnly && (
+    <ImportedRow
+      view={library}
+      activeId={importedEntry?.id ?? importedId}
+      // the card that answers for the active robot IS it: picking it again changes nothing,
+      // and applying an out-of-date copy's spec would put the old version back on the account
+      onPick={(e) => {
+        if (answersFor(e, importedId)) return;
+        editingSaved.delete(settings.game);
+        applySpec({ ...e.spec });
+      }}
+      onDelete={importActions.requestDelete}
+      onImport={() => onImport?.()}
+      onDropFiles={(files) => {
+        handOffFiles(files);
+        onImport?.();
+      }}
+    />
+  );
+  const hasOwn = savedRobots.some(canLoad) || !!library.entries?.length;
+  const ownPanel = (
+    <section className="ds-panel">
+      <div className="ds-panel-h">
+        {/* A NOTICE FROM THE IMPORTER ("Saved Ironclad.") takes the TITLE's place for a few
+            seconds, the Controls screen's pattern: the head keeps its height, nothing moves. */}
+        {notice ? (
+          <h2 className="ds-panel-title notice" role="status">
+            {notice}
+            <span className="ds-sr"> Your robots</span>
+          </h2>
+        ) : (
+          <h2 className="ds-panel-title">Your robots</h2>
+        )}
+      </div>
+      <div className="ds-panel-body stack">
+        {savedRow}
+        {importRow}
+      </div>
+    </section>
+  );
+  const picker = <RobotPicker spec={spec} game={settings.game} alliance={settings.alliance} onPick={(p) => pickPreset(settings, onChange, p)} />;
+  const importedPanel = (
+    <ImportedPanel
+      spec={spec}
+      entry={importedEntry}
+      loaded={library.entries !== null}
+      stale={importedStale}
+      error={importActions.error}
+      onEdit={() => importedEntry && onImport?.(importedEntry.id)}
+      onIdentity={(next) => importedEntry && importActions.rename(importedEntry, next)}
+      onDuplicate={() => importedEntry && importActions.duplicate(importedEntry)}
+      onExport={() => importedEntry && importActions.exportIt(importedEntry)}
+      onDelete={() => importedEntry && importActions.requestDelete(importedEntry)}
+      onImportFile={() => onImport?.()}
+    />
+  );
+  const teamFields = (
+    <>
+      <label className="ds-field">
+        <span className="cap">Team name</span>
+        <input
+          className="ds-input"
+          type="text"
+          maxLength={48}
+          value={spec.teamName}
+          onChange={(e) => setSpec({ teamName: e.target.value })}
+        />
+      </label>
+      <label className="ds-field narrow">
+        <span className="cap">Team #</span>
+        <input
+          className="ds-input"
+          type="number"
+          min={0}
+          max={99999}
+          value={spec.teamNumber || ''}
+          onChange={(e) =>
+            setSpec({ teamNumber: Math.max(0, Math.round(Number(e.target.value) || 0)) })
+          }
+        />
+      </label>
+    </>
+  );
+  const drivetrainRows = (
+    <>
+      <h3 className="ds-subh">Drivetrain</h3>
+      <div className="ds-opts five">
+        {(Object.keys(DRIVETRAIN_LABELS) as DrivetrainType[]).map((d) => (
+          <button
+            key={d}
+            aria-pressed={spec.drivetrain === d}
+            className={`ds-opt mini ${spec.drivetrain === d ? 'on' : ''}`}
+            onClick={() => setSpec({ drivetrain: d })}
+          >
+            <span className="ot">{DRIVETRAIN_LABELS[d]}</span>
+          </button>
+        ))}
+      </div>
+      <div className="ds-fields">
+        <DialField
+          label={isButterfly ? 'Mecanum RPM' : 'Drive RPM'}
+          value={spec.driveRpm}
+          range={{ min: minRpm, max: maxRpm, step: spec.sandbox ? 1 : 5 }}
+          unit="rpm"
+          spoken="rpm"
+          show={spec.driveRpm}
+          typed={!!spec.sandbox}
+          onChange={(driveRpm) => setSpec({ driveRpm })}
+        />
+        {isButterfly && (
+          <DialField
+            label="Traction RPM"
+            value={tankRpmValue}
+            range={{ min: minTankRpm, max: maxTankRpm, step: spec.sandbox ? 1 : 5 }}
+            unit="rpm"
+            spoken="rpm"
+            show={tankRpmValue}
+            typed={!!spec.sandbox}
+            onChange={(tankRpm) => setSpec({ tankRpm })}
+          />
+        )}
+        <SandboxWheelRow spec={spec} setSpec={setSpec} />
+      </div>
+      <OptRow<'brake' | 'coast'>
+        label={ZERO_POWER_LABEL}
+        value={zeroPowerOf(spec)}
+        cols="two"
+        options={ZERO_POWER_CHOICES}
+        // brake is stored as no field at all (`coerceSpec`), so a brake spec stays the bytes it was
+        onPick={(z) => setSpec({ zeroPower: z === 'coast' ? 'coast' : undefined })}
+      />
+    </>
+  );
+  /** the game's mechanism blocks: all of them, or the one a phone's tab shows */
+  const mechRows = (part?: BuilderPart) => (
+    <>
+      {Builder ? (
+        <Builder
+          spec={spec}
+          onChange={setSpec}
+          game={settings.game}
+          alliance={settings.alliance}
+          startIndex={settings.startIndex}
+          startPose={settings.startPose}
+          part={part}
+        />
+      ) : (
+        <BuiltinMechRows spec={spec} setSpec={setSpec} game={settings.game} part={part} />
+      )}
+    </>
+  );
+  const driveRows = (
+    <>
+      {spec.drivetrain === 'tank' && (
+        <OptRow<GameSettings['tankControlMode']>
+          label="Tank sticks"
+          value={settings.tankControlMode}
+          cols="two"
+          mini
+          onPick={(tankControlMode) => set({ tankControlMode })}
+          options={[
+            // NO SUB-LINES, and no key names. Both of these said their own label back
+            // ("One stick each · Drive on one, turn on the other"), and a key name is a
+            // claim that goes stale the moment somebody opens Controls — the same reason
+            // the tutorial's hints are functions of the bindings rather than strings.
+            { v: 'normal', t: 'One stick each' },
+            { v: 'traditional', t: 'One side each' },
+          ]}
+        />
+      )}
+    </>
+  );
+  const parkRows = (
+    <>
+      <label className="ds-field">
+        <span className="cap">
+          Park speed cap <span className="val">{settings.parkSpeedPct}%</span>
+        </span>
+        <input
+          className="ds-range"
+          type="range"
+          min={0}
+          max={100}
+          step={5}
+          value={settings.parkSpeedPct}
+          aria-valuetext={`${settings.parkSpeedPct} percent`}
+          style={rangeFill(settings.parkSpeedPct, 0, 100)}
+          onChange={(e) => set({ parkSpeedPct: Number(e.target.value) })}
+        />
+      </label>
+      {DrivingRows && (
+        <DrivingRows
+          spec={spec}
+          onChange={setSpec}
+          game={settings.game}
+          alliance={settings.alliance}
+          startIndex={settings.startIndex}
+          startPose={settings.startPose}
+        />
+      )}
+    </>
+  );
+
+  // A PHONE'S BUILDER: the same rows, a tab at a time beside the robot (`PhoneBuilder.tsx`)
+  if (phone) {
+    const driving = (
+      <>
+        <h3 className="ds-subh">Driving</h3>
+        {driveRows}
+        {parkRows}
+      </>
+    );
+    const look = (
+      <div className="ds-fields">
+        <CosmeticsRows spec={spec} onPick={setSpec} />
+      </div>
+    );
+    const presetsTab = (
+      <>
+        {notice && (
+          <p className="ds-hint" role="status">
+            {notice}
+          </p>
+        )}
+        {savedRow}
+        {picker}
+      </>
+    );
+    // an imported robot's name and team are in its own panel; importing starts here for every robot
+    const teamTab = (
+      <>
+        {!spec.imported && (
+          <>
+            <div className="ds-fields">{teamFields}</div>
+            <RobotKindRow spec={spec} game={settings.game} setSpec={setSpec} />
+          </>
+        )}
+        {importRow}
+      </>
+    );
+    return (
+      <>
+        <PhoneBuilder
+          settings={settings}
+          onBack={phone.onBack}
+          onDrive={phone.onDrive}
+          onName={spec.imported ? undefined : (name) => setSpec({ name })}
+          save={spec.imported ? undefined : { saved: alreadySaved, blocked: saveBlocked, onNew: saveCurrentRobot, onChanges: editIdx >= 0 ? saveChanges : undefined }}
+          tabs={
+            spec.imported
+              ? [
+                  { id: 'presets', label: 'Presets', body: presetsTab },
+                  { id: 'robot', label: 'Robot', body: <>{importedPanel}{stats}{driving}</> },
+                  { id: 'look', label: 'Look', body: look },
+                  { id: 'team', label: 'Team', body: teamTab },
+                ]
+              : [
+                  { id: 'presets', label: 'Presets', body: presetsTab },
+                  { id: 'drive', label: 'Drive', body: <>{drivetrainRows}{driving}</> },
+                  {
+                    id: 'frame',
+                    label: 'Frame',
+                    body: (
+                      <>
+                        {mechRows('frame')}
+                        {stats}
+                        <SandboxTuneRows spec={spec} game={settings.game} setSpec={setSpec} />
+                      </>
+                    ),
+                  },
+                  { id: 'intake', label: 'Intake', body: mechRows('intake') },
+                  { id: 'shooter', label: 'Shooter', body: mechRows('shooter') },
+                  { id: 'look', label: 'Look', body: look },
+                  { id: 'team', label: 'Team', body: teamTab },
+                ]
+          }
+        />
+        {importActions.dialogs}
+      </>
+    );
+  }
 
   return (
     <>
@@ -644,13 +918,14 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
                 // strategy cards pass no such thing — see `GamePreviewProps`.
                 <Preview spec={spec} size={200} alliance={settings.alliance} allow3d caption={false} />
               ) : (
-                preview2d(spec, 200)
+                <RobotSchematic spec={spec} game={settings.game} alliance={settings.alliance} size={200} />
               )}
             </div>
             <div className="ds-hero-info">
               <div className="ds-hero-name">
                 <Marquee text={spec.name || 'Unnamed'} />
                 {spec.imported ? <span className="ds-badge">{IMPORT_COPY.badge}</span> : null}
+                {spec.sandbox ? <span className="ds-badge">Sandbox</span> : null}
               </div>
               {heroTeam ? (
                 <div className="ds-hero-team">
@@ -668,141 +943,40 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
                 Play with this robot
               </button>
             )}
-            <dl className="ds-hero-stats">
-              {heroStats.map(([label, value, unit]) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd>
-                    {value}
-                    <span className="u">{unit}</span>
-                  </dd>
-                </div>
-              ))}
-            </dl>
+            {stats}
           </div>
         </div>
 
-        {/* ---------- START FROM: the player's own garage, then the presets ----------
-            ONE panel, and the garage is in it only when there is something in it. It used to be
-            the FIRST section on the page in every state, so a new player's first screen was an
-            empty `SAVED ROBOTS 0/3` sitting above the presets that would actually give them a
-            robot. Saving moved to where you are when you have finished building — the Build
-            panel's header action. */}
-        <section className="ds-panel">
-          <div className="ds-panel-h">
-            {/* A NOTICE FROM THE IMPORTER ("Saved Ironclad.") takes the TITLE's place for a few
-                seconds, the Controls screen's pattern: the head keeps its height, nothing moves. */}
-            {notice ? (
-              <h2 className="ds-panel-title notice" role="status">
-                {notice}
-                <span className="ds-sr"> Start from</span>
-              </h2>
-            ) : (
-              <h2 className="ds-panel-title">Start from</h2>
-            )}
-          </div>
-          <div className="ds-panel-body stack">
-            {/* ONE CARD SYSTEM for both rows (`RobotCard`): a name, a team when there is one, and
-                one build line. `.robots` is an auto-FILL grid, so a lone saved robot is one card
-                wide, the width of a preset, instead of a slab across the whole panel. */}
-            {savedRobots.length > 0 && (
-              <div className="ds-field">
-                <span className="cap">
-                  Your robots{' '}
-                  <span className="val">
-                    {savedRobots.length}/{MAX_SAVED_ROBOTS}
-                  </span>
-                </span>
-                <div className="ds-opts robots">
-                  {savedRobots.map((r, i) => (
-                    <RobotCard
-                      key={i}
-                      spec={r}
-                      game={settings.game}
-                      on={!spec.imported && sameRobot(spec, r)}
-                      team={teamLine(r)}
-                      // A PICTURE ON EVERY SAVED ROBOT, in every game (owner, 2026-09-23): the
-                      // game's own when it draws one (BIOBUZZ: the 3D render, or its schematic on
-                      // the 2D view), else the same 2D schematic the hero draws. The card's left
-                      // column; it never replaces the line.
-                      thumb={
-                        SavedThumb ? (
-                          <SavedThumb spec={r} alliance={settings.alliance} />
-                        ) : (
-                          <span className="ds-robot-card-thumb">{preview2d(r, 88)}</span>
-                        )
-                      }
-                      // a pick loads it into Build below, whose first fields are its name and team
-                      onPick={() => applySpec({ ...r })}
-                      onDelete={() => deleteSavedRobot(i)}
-                    />
-                  ))}
-                </div>
+        {/* THE PAGE'S TWO HALVES (owner, 2026-12-28: "Robot configuring is really hard"). They were one page:
+            a strip of preset cards over the longest form in the app, so a new player met both at once. The
+            robot being driven is the card above, whichever half is open. */}
+        <div className="ds-segs ds-robot-views" role="group" aria-label="Show">
+          <button type="button" className={`ds-seg${view === 'pick' ? ' on' : ''}`} aria-pressed={view === 'pick'} onClick={() => setView('pick')}>
+            Pick a robot
+          </button>
+          <button type="button" className={`ds-seg${view === 'build' ? ' on' : ''}`} aria-pressed={view === 'build'} onClick={() => setView('build')}>
+            Build
+          </button>
+        </div>
+
+        {view === 'pick' && (
+          <>
+            {/* the player's own robots first once there are any; before that the presets are the page */}
+            {hasOwn && ownPanel}
+            {/* an import's name, edit and share sit with its card */}
+            {spec.imported && importedPanel}
+            <section className="ds-panel">
+              <div className="ds-panel-h">
+                <h2 className="ds-panel-title">Presets</h2>
               </div>
-            )}
+              <div className="ds-panel-body stack">{picker}</div>
+            </section>
+            {!hasOwn && importRow && ownPanel}
+          </>
+        )}
 
-            {/* IMPORTED ROBOTS: here wherever the importer is open, because it is where an import
-                starts. Empty, it is the "Import a robot" card alone. */}
-            {importerOn && (
-              <ImportedRow
-                view={library}
-                activeId={importedEntry?.id ?? importedId}
-                // the card that answers for the active robot IS it: picking it again changes nothing,
-                // and applying an out-of-date copy's spec would put the old version back on the account
-                onPick={(e) => {
-                  if (answersFor(e, importedId)) return;
-                  editingSaved.delete(settings.game);
-                  applySpec({ ...e.spec });
-                }}
-                onDelete={importActions.requestDelete}
-                onImport={() => onImport?.()}
-                onDropFiles={(files) => {
-                  handOffFiles(files);
-                  onImport?.();
-                }}
-              />
-            )}
-
-            <div className="ds-field">
-              <span className="cap">Presets</span>
-              {/* ONE ROW that scrolls sideways (owner, 2026-09-23), so every preset card is the
-                  same width and, sharing the row, the same height. Focusable so the arrow keys
-                  scroll it. */}
-              <div className="ds-opts robots strip" role="group" aria-label="Presets" tabIndex={0}>
-                {presets.map((p, i) => (
-                  <RobotCard
-                    key={p.name}
-                    spec={p}
-                    game={settings.game}
-                    on={!spec.imported && presetMatches(spec, p)}
-                    // `real` badges a documented, real-world robot. Marking the CARDS rather than
-                    // ruling a line between the two groups is what survives `.ds-opts` being an
-                    // auto-fill grid: a divider "after the fourth card" lands mid-row the moment
-                    // the grid reflows to three or five columns, but a per-card mark never lies.
-                    real={i < realPresets}
-                    // a REAL team's number and name are who built it. A demo's `teamName` is a
-                    // tagline ("Dumper · sweeps both ends, shifts to push") that the build line
-                    // under it already says, so it is not printed.
-                    team={p.teamNumber ? teamLine(p) : undefined}
-                    onPick={() => {
-                      // copy the BUILD only — keep the player's own name/team/number.
-                      // applySpec swaps assists to the preset's drivetrain slot (so the
-                      // Cypher swerve preset loads field-centric, the rest robot-centric).
-                      editingSaved.delete(settings.game);
-                      applySpec({
-                        ...p,
-                        name: spec.name,
-                        teamName: spec.teamName,
-                        teamNumber: spec.teamNumber,
-                      });
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-
+        {view === 'build' && (
+          <>
         {/* ---------- builder ----------
             SAVE IS THE PANEL'S ACTION, not a card at the top of the page: you are here when
             you have finished building, and this is the one button on the screen that adds
@@ -811,19 +985,7 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
             CAD and its gearing there, so these sliders would rewrite its parametric mirror under it:
             the panel is REPLACED by the import's own facts and actions, not disabled. */}
         {spec.imported ? (
-          <ImportedPanel
-            spec={spec}
-            entry={importedEntry}
-            loaded={library.entries !== null}
-            stale={importedStale}
-            error={importActions.error}
-            onEdit={() => importedEntry && onImport?.(importedEntry.id)}
-            onIdentity={(next) => importedEntry && importActions.rename(importedEntry, next)}
-            onDuplicate={() => importedEntry && importActions.duplicate(importedEntry)}
-            onExport={() => importedEntry && importActions.exportIt(importedEntry)}
-            onDelete={() => importedEntry && importActions.requestDelete(importedEntry)}
-            onImportFile={() => onImport?.()}
-          />
+          importedPanel
         ) : (
           <section className="ds-panel">
             <div className="ds-panel-h">
@@ -876,30 +1038,10 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
                     onChange={(e) => setSpec({ name: e.target.value })}
                   />
                 </label>
-                <label className="ds-field">
-                  <span className="cap">Team name</span>
-                  <input
-                    className="ds-input"
-                    type="text"
-                    maxLength={48}
-                    value={spec.teamName}
-                    onChange={(e) => setSpec({ teamName: e.target.value })}
-                  />
-                </label>
-                <label className="ds-field narrow">
-                  <span className="cap">Team #</span>
-                  <input
-                    className="ds-input"
-                    type="number"
-                    min={0}
-                    max={99999}
-                    value={spec.teamNumber || ''}
-                    onChange={(e) =>
-                      setSpec({ teamNumber: Math.max(0, Math.round(Number(e.target.value) || 0)) })
-                    }
-                  />
-                </label>
+                {teamFields}
               </div>
+
+              {!standardOnly && <RobotKindRow spec={spec} game={settings.game} setSpec={setSpec} />}
 
               {/* ONE SUBSYSTEM PER BLOCK. Each mechanism's picker sits with the sliders that
                   tune THAT mechanism (catapult range/yaw under Catalyst, RPM under Drivetrain,
@@ -912,80 +1054,13 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
                   the drivetrain sets both mass and rpm. Picking
                   a mechanism and watching a slider below re-clamp reads as cause and effect;
                   the reverse reads as the builder fighting you. */}
-              <h3 className="ds-subh">Drivetrain</h3>
-              <div className="ds-opts five">
-                {(Object.keys(DRIVETRAIN_LABELS) as DrivetrainType[]).map((d) => (
-                  <button
-                    key={d}
-                    aria-pressed={spec.drivetrain === d}
-                    className={`ds-opt mini ${spec.drivetrain === d ? 'on' : ''}`}
-                    onClick={() => setSpec({ drivetrain: d })}
-                  >
-                    <span className="ot">{DRIVETRAIN_LABELS[d]}</span>
-                  </button>
-                ))}
-              </div>
-              <div className="ds-fields">
-                <label className="ds-field">
-                  <span className="cap">
-                    {isButterfly ? 'Mecanum RPM' : 'Drive RPM'} <span className="val">{spec.driveRpm}</span>
-                  </span>
-                  <input
-                    className="ds-range"
-                    type="range"
-                    min={minRpm}
-                    max={maxRpm}
-                    step={5}
-                    value={spec.driveRpm}
-                    aria-valuetext={`${spec.driveRpm} rpm`}
-                    style={rangeFill(spec.driveRpm, minRpm, maxRpm)}
-                    onChange={(e) => setSpec({ driveRpm: Number(e.target.value) })}
-                  />
-                </label>
-                {isButterfly && (
-                  <label className="ds-field">
-                    <span className="cap">
-                      Traction RPM <span className="val">{tankRpmValue}</span>
-                    </span>
-                    <input
-                      className="ds-range"
-                      type="range"
-                      min={minTankRpm}
-                      max={maxTankRpm}
-                      step={5}
-                      value={tankRpmValue}
-                      aria-valuetext={`${tankRpmValue} rpm`}
-                      style={rangeFill(tankRpmValue, minTankRpm, maxTankRpm)}
-                      onChange={(e) => setSpec({ tankRpm: Number(e.target.value) })}
-                    />
-                  </label>
-                )}
-              </div>
-              <OptRow<'brake' | 'coast'>
-                label={ZERO_POWER_LABEL}
-                value={zeroPowerOf(spec)}
-                cols="two"
-                options={ZERO_POWER_CHOICES}
-                // brake is stored as no field at all (`coerceSpec`), so a brake spec stays the bytes it was
-                onPick={(z) => setSpec({ zeroPower: z === 'coast' ? 'coast' : undefined })}
-              />
-
+              {drivetrainRows}
               {/* THE CHROME ABOVE IS EVERY GAME'S, SO IT SITS OUTSIDE THIS TERNARY. A filled
                   `GameModule.Builder` slot replaces only the per-game mechanism blocks below;
                   it used to replace the whole section, and BIOBUZZ lost the identity fields,
                   the drivetrain picker, the RPM sliders and the chassis colour row with it. */}
-              {Builder ? (
-                <Builder
-                  spec={spec}
-                  onChange={setSpec}
-                  game={settings.game}
-                  alliance={settings.alliance}
-                  startIndex={settings.startIndex}
-                  startPose={settings.startPose}
-                />
-              ) : (
-                <BuiltinMechRows spec={spec} setSpec={setSpec} game={settings.game} />
-              )}
+              {mechRows()}
+              <SandboxTuneRows spec={spec} game={settings.game} setSpec={setSpec} />
             </div>
           </section>
         )}
@@ -1030,23 +1105,7 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
                 { v: true, t: 'Field-centric' },
               ]}
             />
-            {spec.drivetrain === 'tank' && (
-              <OptRow<GameSettings['tankControlMode']>
-                label="Tank sticks"
-                value={settings.tankControlMode}
-                cols="two"
-                mini
-                onPick={(tankControlMode) => set({ tankControlMode })}
-                options={[
-                  // NO SUB-LINES, and no key names. Both of these said their own label back
-                  // ("One stick each · Drive on one, turn on the other"), and a key name is a
-                  // claim that goes stale the moment somebody opens Controls — the same reason
-                  // the tutorial's hints are functions of the bindings rather than strings.
-                  { v: 'normal', t: 'One stick each' },
-                  { v: 'traditional', t: 'One side each' },
-                ]}
-              />
-            )}
+            {driveRows}
             {/* AIM ASSIST IS NOT OFFERED — it is always on, in all three games. The flag and
                 the sims' manual-aim paths both still exist (`coerceAssists` forces the stored
                 value true), so putting the toggle back is one more row here. */}
@@ -1062,34 +1121,11 @@ export function Menu({ settings, onChange, onImport, onPlay }: Props) {
                 onPick={(autoFire) => setAssist({ autoFire })}
               />
             )}
-            <label className="ds-field">
-              <span className="cap">
-                Park speed cap <span className="val">{settings.parkSpeedPct}%</span>
-              </span>
-              <input
-                className="ds-range"
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={settings.parkSpeedPct}
-                aria-valuetext={`${settings.parkSpeedPct} percent`}
-                style={rangeFill(settings.parkSpeedPct, 0, 100)}
-                onChange={(e) => set({ parkSpeedPct: Number(e.target.value) })}
-              />
-            </label>
-            {DrivingRows && (
-              <DrivingRows
-                spec={spec}
-                onChange={setSpec}
-                game={settings.game}
-                alliance={settings.alliance}
-                startIndex={settings.startIndex}
-                startPose={settings.startPose}
-              />
-            )}
+            {parkRows}
           </div>
         </section>
+          </>
+        )}
         {importActions.dialogs}
       </div>
     </>
@@ -1115,26 +1151,32 @@ const keptPresets = new Map<string, RobotSpec>();
  */
 const editingSaved = new Map<string, number>();
 
-/**
- * "NEW ROBOT": the first preset's build under the player's own name, then the builder. A BUTTON in
- * Play's robot panel head (owner, 2026-11-01: "i should NOT have to scroll an extreme amount in thr
- * play menu to get to 'new robot'"): it was the strip's LAST card, after every saved robot, import
- * and preset, 1,500–7,100 px of sideways scroll away; as the first card it pushed the robot being
- * driven off a phone's panel. The build it replaces keeps its card in the strip (`keptEdits`).
- */
-export function startNewRobot(settings: GameSettings, onChange: (s: GameSettings) => void, onEdit: () => void): void {
-  const next = presetBuildFor(settings);
-  editingSaved.delete(settings.game);
-  if (next) onChange({ ...settings, spec: next, assists: coerceAssists(next.assists, PLAYER_ASSISTS) });
+/** hold a build that is neither saved nor an import, so another pick does not lose it: Play lists both */
+function keepBuild(game: GameId, spec: RobotSpec): void {
+  const set = presetsOf(game);
+  (set.list.some((p) => set.matches(spec, p)) ? keptPresets : keptEdits).set(game, spec);
+}
+
+/** THE ROBOT PAGE'S TWO HALVES: what to start from, and the build itself */
+type RobotView = 'pick' | 'build';
+/** the half the next open of the page shows: Play's Edit asks for the build */
+let askedView: RobotView | null = null;
+export const showRobotBuild = (): void => {
+  askedView = 'build';
+};
+
+/** "BUILD YOUR OWN": the first preset's build under a new player's robot name, to change */
+export function startOwnBuild(settings: GameSettings, onChange: (s: GameSettings) => void, onEdit: () => void): void {
+  pickPreset(settings, onChange, { ...presetsOf(settings.game).first, name: defaultSpecFor(settings.game).name });
   onEdit();
 }
 
-/** the game's first preset's build under a name and team: the player's own (what "New robot" starts
- *  from), or a fresh player's when the robot they had was just deleted */
-function presetBuildFor(settings: GameSettings, who: RobotSpec = settings.spec): RobotSpec | null {
-  const mod = moduleFor(settings.game);
-  const p = (mod.presets ? mod.presets.list : settings.game === 'decode' ? ROBOT_PRESETS : CHAIN_PRESETS)[0];
-  return p ? { ...p, name: who.name, teamName: who.teamName, teamNumber: who.teamNumber } : null;
+/** A PRESET, PICKED: from the builder, Play's New robot or first-time setup. The build it replaces is kept. */
+export function pickPreset(settings: GameSettings, onChange: (s: GameSettings) => void, preset: RobotSpec): void {
+  const { spec, game } = settings;
+  if (!spec.imported && !settings.savedRobots.some((r) => sameRobot(spec, r))) keepBuild(game, spec);
+  editingSaved.delete(game);
+  onChange(withRobot(settings, presetRobot(settings, preset)));
 }
 
 /**
@@ -1155,30 +1197,21 @@ export function RobotStrip({
   settings,
   onChange,
   onEdit,
+  names,
 }: {
   settings: GameSettings;
   onChange: (s: GameSettings) => void;
   /** open the robot page on the active robot */
   onEdit: () => void;
+  /** a phone's Play: the same robots by NAME, in one picker (the 3D scene is the picture) */
+  names?: boolean;
 }) {
   const spec = settings.spec;
-  const applySpec = (next: RobotSpec) => onChange({ ...settings, spec: next, assists: coerceAssists(next.assists, PLAYER_ASSISTS) });
-  const mod = moduleFor(settings.game);
-  const isDecode = settings.game === 'decode';
-  const Preview = mod.Preview;
-  const SavedThumb = mod.savedThumb;
-  const preview2d = (s: RobotSpec, size: number) =>
-    Preview ? (
-      <Preview spec={s} size={size} alliance={settings.alliance} caption={false} />
-    ) : isDecode ? (
-      <RobotPreview spec={s} size={size} caption={false} />
-    ) : (
-      <ChainRobotPreview spec={s} size={size} caption={false} />
-    );
-  const thumbOf = (s: RobotSpec) =>
-    SavedThumb ? <SavedThumb spec={s} alliance={settings.alliance} onStage /> : <span className="ds-robot-card-thumb">{preview2d(s, 88)}</span>;
-  const presets = mod.presets ? mod.presets.list : isDecode ? ROBOT_PRESETS : CHAIN_PRESETS;
-  const presetMatches = mod.presets ? mod.presets.matches : isDecode ? specMatches : chainSpecMatches;
+  const applySpec = (raw: RobotSpec) => {
+    const next = coercePlayerSpec(raw, undefined, settings.game);
+    onChange({ ...settings, spec: next, assists: coerceAssists(next.assists, PLAYER_ASSISTS) });
+  };
+  const thumbOf = (s: RobotSpec) => <RobotThumb spec={s} game={settings.game} alliance={settings.alliance} onStage />;
   const importerOn = importerEnabled();
   const library = useLibrary(settings.game, importerOn);
   const importedId = spec.imported?.id ?? null;
@@ -1187,7 +1220,7 @@ export function RobotStrip({
   const importOn = entries.map((e) => answersFor(e, importedId));
   // the build on now when it is neither a saved robot nor an import: a preset's build or an edit
   const loose = !spec.imported && !savedOn.includes(true) && !importOn.includes(true);
-  if (loose) (presets.some((p) => presetMatches(spec, p)) ? keptPresets : keptEdits).set(settings.game, spec);
+  if (loose) keepBuild(settings.game, spec);
   /** a slot's build, unless it has since been saved (it is that saved card now) */
   const slot = (kept: Map<string, RobotSpec>): RobotSpec | null => {
     const b = kept.get(settings.game);
@@ -1217,6 +1250,39 @@ export function RobotStrip({
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
+  const applyUnsaved = (): void => {
+    if (unsaved) applySpec({ ...unsaved });
+  };
+  const applyPreset = (): void => {
+    if (!preset) return;
+    editingSaved.delete(settings.game);
+    applySpec({ ...preset });
+  };
+  const applySaved = (i: number): void => {
+    editingSaved.set(settings.game, i);
+    applySpec({ ...settings.savedRobots[i] });
+  };
+  const applyImport = (i: number): void => {
+    editingSaved.delete(settings.game);
+    applySpec({ ...entries[i].spec });
+  };
+  if (names) {
+    const list = [
+      ...(unsaved ? [{ label: `${unsaved.name} (unsaved)`, on: unsavedOn, apply: applyUnsaved }] : []),
+      ...(preset ? [{ label: `${preset.name} (preset)`, on: presetBuildOn, apply: applyPreset }] : []),
+      ...settings.savedRobots.map((r, i) => ({ label: r.name, on: savedOn[i], apply: () => applySaved(i) })),
+      ...entries.map((e, i) => ({ label: `${e.spec.name} (imported)`, on: importOn[i], apply: () => applyImport(i) })),
+    ];
+    return (
+      <PhonePick
+        label="Robot"
+        shown={spec.name}
+        value={String(list.findIndex((r) => r.on))}
+        options={list.map((r, i) => ({ value: String(i), label: r.label }))}
+        onChange={(v) => list[Number(v)]?.apply()}
+      />
+    );
+  }
   return (
     <div ref={stripRef} className="ds-opts robots strip" role="group" aria-label="Robots" tabIndex={0}>
       {unsaved && (
@@ -1227,7 +1293,7 @@ export function RobotStrip({
           unsaved
           team={teamLine(unsaved)}
           thumb={thumbOf(unsaved)}
-          onPick={() => pick(unsavedOn, () => applySpec({ ...unsaved }))}
+          onPick={() => pick(unsavedOn, applyUnsaved)}
         />
       )}
       {/* the preset build last driven, unedited (the builder's Start from has every preset). It is
@@ -1243,10 +1309,7 @@ export function RobotStrip({
           team={teamLine(preset)}
           thumb={thumbOf(preset)}
           onPick={() =>
-            pick(presetBuildOn, () => {
-              editingSaved.delete(settings.game);
-              applySpec({ ...preset });
-            })
+            pick(presetBuildOn, applyPreset)
           }
         />
       )}
@@ -1259,10 +1322,7 @@ export function RobotStrip({
           team={teamLine(r)}
           thumb={thumbOf(r)}
           onPick={() =>
-            pick(savedOn[i], () => {
-              editingSaved.set(settings.game, i);
-              applySpec({ ...r });
-            })
+            pick(savedOn[i], () => applySaved(i))
           }
         />
       ))}
@@ -1284,10 +1344,7 @@ export function RobotStrip({
             </span>
           }
           onPick={() =>
-            pick(importOn[i], () => {
-              editingSaved.delete(settings.game);
-              applySpec({ ...e.spec });
-            })
+            pick(importOn[i], () => applyImport(i))
           }
         />
       ))}

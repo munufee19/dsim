@@ -1,0 +1,435 @@
+/* PHONES AND TABLETS (`PhoneScreens.tsx`, `device.ts`). Classes here start `ph-`.
+   Geometry the owner approved from mockups: 12px to every edge, 48px buttons, 44px step icons. */
+
+/* no pinch and no double-tap zoom on any page; scrolling stays. The game surface is stricter
+   (`.game-root`, none at all). The owner's ruling, over WCAG 1.4.4. */
+@media (pointer: coarse) {
+  html {
+    touch-action: pan-x pan-y;
+  }
+}
+
+.ph-title {
+  margin: 0;
+  font-family: var(--ds-font-ui);
+  font-size: var(--ds-t-2xl);
+  font-weight: 800;
+  line-height: var(--ds-lh-heading);
+  letter-spacing: var(--ds-track-tight);
+  text-align: center;
+  text-wrap: balance;
+}
+.ph-sub {
+  margin: 0;
+  color: var(--ds-mut);
+  font-size: var(--ds-t-lg);
+  line-height: var(--ds-lh-prose);
+  text-align: center;
+  text-wrap: balance;
+}
+.ph-btn {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* THE PAGE: what it says in the middle of the open space, what to press at the bottom by the thumbs.
+   `body` does not scroll, so the save screen does it itself on a very short phone. */
+.ph-save,
+.ph-turn {
+  box-sizing: border-box;
+  padding: calc(var(--ds-s-3) + env(safe-area-inset-top)) calc(var(--ds-s-3) + env(safe-area-inset-right))
+    calc(var(--ds-s-3) + env(safe-area-inset-bottom)) calc(var(--ds-s-3) + env(safe-area-inset-left));
+  background: var(--ds-bg);
+  color: var(--ds-ink);
+  font-family: var(--ds-font-ui);
+}
+.ph-save {
+  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
+}
+.ph-page {
+  min-height: 100%;
+  max-width: 440px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-s-5);
+}
+.ph-head {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ds-s-4);
+}
+.ph-words {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-s-3);
+}
+.ph-do {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--ds-s-3);
+}
+.ph-note {
+  margin: 0;
+  color: var(--ds-mut);
+  font-size: var(--ds-t-md);
+  line-height: var(--ds-lh-prose);
+  text-align: center;
+}
+.ph-app {
+  width: 64px;
+  height: 64px;
+  border-radius: var(--ds-round-lg);
+}
+.ph-steps {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: var(--ds-s-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-s-3);
+  list-style: none;
+}
+.ph-step {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-s-3);
+  font-size: var(--ds-t-lg);
+  font-weight: 700;
+  line-height: var(--ds-lh-heading);
+}
+.ph-step small {
+  display: block;
+  color: var(--ds-mut);
+  font-size: var(--ds-t-md);
+  font-weight: 400;
+  line-height: var(--ds-lh-prose);
+}
+.ph-ic {
+  box-sizing: border-box;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--ds-line);
+  border-radius: var(--ds-round-md);
+  background: var(--ds-tile);
+  color: var(--ds-accent);
+}
+.ph-ic img {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--ds-round-sm);
+}
+.ph-legal {
+  margin: 0;
+  display: flex;
+  gap: var(--ds-s-3);
+}
+.ph-legal a {
+  min-height: 44px;
+  padding: 0 var(--ds-s-2);
+  display: flex;
+  align-items: center;
+  color: var(--ds-mut);
+  font-size: var(--ds-t-md);
+}
+
+.ph-save .ds-home-links {
+  width: 100%;
+  margin: 0;
+  flex-wrap: nowrap;
+  gap: var(--ds-s-3);
+}
+.ph-save .ds-home-link {
+  flex: 1;
+  min-height: 44px;
+  padding-inline: var(--ds-s-2);
+  justify-content: center;
+}
+
+/* over everything, the banners (2000) included */
+.ph-turn {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  touch-action: none;
+}
+/* `min-height: 100%` has no height to read inside a fixed box on older Safari */
+.ph-turn .ph-page {
+  height: 100%;
+}
+.ph-turn-pic {
+  flex: none;
+  width: 220px;
+  margin-bottom: var(--ds-s-4);
+}
+
+/* A TABLET: one group in the middle, since its bottom edge is a long way from the words */
+@media (min-width: 600px) and (min-height: 600px) {
+  .ph-page {
+    justify-content: center;
+    gap: var(--ds-s-6);
+  }
+  .ph-head {
+    flex: none;
+  }
+}
+
+/* A PHONE HELD SIDEWAYS: two columns, so nothing is below the fold */
+@media (orientation: landscape) and (max-height: 500px) {
+  .ph-page {
+    max-width: 760px;
+  }
+  .ph-save .ph-page {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: var(--ds-s-6);
+  }
+  .ph-save .ph-head,
+  .ph-save .ph-do {
+    flex: 1 1 0;
+  }
+  .ph-turn .ph-head {
+    flex-direction: row;
+    gap: var(--ds-s-7);
+  }
+  .ph-turn .ph-title,
+  .ph-turn .ph-sub {
+    text-align: left;
+  }
+  .ph-turn-pic {
+    margin-bottom: 0;
+  }
+}
+
+.ph-turn-pic .from {
+  stroke: var(--ds-mut);
+  stroke-width: 3;
+  stroke-dasharray: 6 7;
+}
+.ph-turn-pic .to {
+  fill: var(--ds-tile);
+  stroke: var(--ds-accent);
+  stroke-width: 4;
+}
+.ph-turn-pic .arrow {
+  stroke: var(--ds-accent);
+  stroke-width: 4;
+}
+
+/* THE NOTCH, on the side it is really on. iOS reports its inset on both sides, so `device.ts` says which
+   (`data-notch`); Android's own numbers are already one-sided. The touch pad reads these too. */
+:root {
+  --ph-notch-l: env(safe-area-inset-left, 0px);
+  --ph-notch-r: env(safe-area-inset-right, 0px);
+}
+/* the status bar's room */
+:root {
+  --ph-top: max(var(--ds-s-3), env(safe-area-inset-top));
+}
+:root[data-notch='left'] {
+  --ph-notch-r: 0px;
+}
+:root[data-notch='right'] {
+  --ph-notch-l: 0px;
+}
+
+/* ---- A PHONE'S PAGE (`PhonePage.tsx`): Back, the name and the sections at the left, the content beside
+   them. The column is fixed and the shell scrolls. It runs the full height, so it moves in for the notch. */
+.ph-frame {
+  --ph-rail: 148px;
+  --ph-rail-x: max(var(--ds-s-3), var(--ph-notch-l));
+  font-family: var(--ds-font-ui);
+}
+.ph-rail {
+  position: fixed;
+  z-index: 1;
+  top: var(--ds-s-3);
+  bottom: max(var(--ds-s-3), env(safe-area-inset-bottom));
+  left: var(--ph-rail-x);
+  width: var(--ph-rail);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-s-2);
+}
+.ph-rail-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--ds-s-2);
+}
+.ph-rail-head h1 {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
+  font-size: var(--ds-t-control);
+  font-weight: 750;
+  line-height: var(--ds-lh-tight);
+}
+/* a short phone with many sections scrolls them; Back and the foot stay */
+.ph-rail-tabs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-s-1);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.ph-rail-tabs > button {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--ds-s-3);
+  border: 1px solid var(--ds-line);
+  border-radius: var(--ds-round);
+  background: var(--ds-panel);
+  color: var(--ds-ink-dim);
+  font: inherit;
+  font-size: var(--ds-t-control);
+  font-weight: 700;
+  text-align: left;
+}
+/* the desktop sub-nav's own pick (`.ds-subnav-btn.on`) */
+.ph-rail-tabs > button[aria-current] {
+  border-color: var(--ds-accent);
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent-soft-ink);
+}
+.ph-rail-tabs > button:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: -2px;
+}
+.ph-rail-foot {
+  flex: none;
+  margin-top: auto;
+  display: grid;
+}
+.ph-frame > .ph-frame-body {
+  box-sizing: border-box;
+  width: auto;
+  min-height: 100dvh;
+  margin-left: calc(var(--ph-rail-x) + var(--ph-rail) + var(--ds-s-4));
+  padding: var(--ds-s-3) max(var(--ds-s-3), var(--ph-notch-r)) max(var(--ds-s-3), env(safe-area-inset-bottom)) 0;
+}
+.ph-turn-why {
+  padding: var(--ds-s-4);
+  line-height: var(--ds-lh-prose);
+}
+.ph-turn-why p {
+  margin: var(--ds-s-1) 0 0;
+  color: var(--ds-mut);
+}
+/* THE BLURRED TOP (a player's picture, 2026-12-26): iOS smears whatever a saved app draws under the clock unless
+   a solid fixed box as wide as the screen is there. Only held upright, where the turn screen is: sideways has
+   no clock. It has to be a box of its own; the page's background does not count. */
+.ph-topfill {
+  display: none;
+}
+@media (display-mode: standalone) and (orientation: portrait) and (pointer: coarse) {
+  .ph-topfill {
+    display: block;
+    position: fixed;
+    z-index: 3000;
+    inset: 0 0 auto;
+    height: calc(env(safe-area-inset-top) + var(--ds-s-3));
+    background-color: var(--ds-bg);
+    pointer-events: none;
+  }
+}
+
+/* every shell page a phone puts in the frame (competitions, legal, changelogs, admin...): its title is in the
+   column already, its controls are a finger's size, and its prose keeps a reading width */
+.ph-frame-body > .ds-h1:first-child,
+.ph-frame-body > :first-child:not(.ph-cols) > .ds-h1:first-child {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.ph-frame-body .ds-btn,
+.ph-frame-body .ds-tab,
+.ph-frame-body .ds-seg,
+.ph-frame-body .ds-listbox-btn,
+.ph-frame-body summary,
+.ph-frame-body a[aria-label$='GitHub'],
+.ph-simple .ds-btn {
+  min-height: 44px;
+}
+/* ONE LOOK FOR EVERY TAB AND STRIP ON A PHONE (owner, 2026-12-26): the side tabs' own, so a page's strip, a
+   popup's tabs and the menu beside them read as one app */
+:is(.ph-frame-body, .ph-pop, .ph-sheet) :is(.ds-seg, .ds-tab) {
+  margin-bottom: 0;
+  border: 1px solid var(--ds-line-strong);
+  border-radius: var(--ds-round);
+  background: var(--ds-panel);
+  color: var(--ds-ink-dim);
+}
+:is(.ph-frame-body, .ph-pop, .ph-sheet) :is(.ds-seg, .ds-tab).on {
+  border-color: var(--ds-accent);
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent-soft-ink);
+}
+:is(.ph-frame-body, .ph-pop, .ph-sheet) .ds-tabs.ds-tabs {
+  gap: var(--ds-s-2);
+  border-bottom: 0;
+}
+/* the contributor cards' icon links */
+.ph-frame-body a[aria-label$='GitHub'] {
+  box-sizing: border-box;
+  min-width: 44px;
+}
+/* a smaller field makes iOS zoom the page to it */
+.ph-frame-body :is(input, select, textarea),
+.ph-simple :is(input, select, textarea) {
+  font-size: max(16px, var(--ds-t-lg));
+}
+.ph-frame-body :is(.ds-input, .ds-select),
+.ph-simple .ds-input {
+  min-height: 44px;
+}
+/* A PAGE OPENED FROM AN EMAIL (`PhoneSimple`): one column, either way up */
+.ph-simple {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 480px;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: max(var(--ds-s-3), env(safe-area-inset-top)) max(var(--ds-s-3), var(--ph-notch-r))
+    max(var(--ds-s-3), env(safe-area-inset-bottom)) max(var(--ds-s-3), var(--ph-notch-l));
+  font-family: var(--ds-font-ui);
+}
+.ph-simple > * {
+  margin: 0;
+}
+.ph-simple .ds-form {
+  max-width: none;
+}
+.ph-simple > .ph-key {
+  align-self: flex-start;
+}
+/* privacy and terms open upright in a browser too: the column lies along the top */
+@media (orientation: portrait) {
+  .ph-rail {
+    position: static;
+    width: auto;
+    padding: max(var(--ds-s-3), env(safe-area-inset-top)) var(--ds-s-3) var(--ds-s-3);
+  }
+  .ph-frame > .ph-frame-body {
+    margin-left: 0;
+    padding-left: var(--ds-s-3);
+  }
+}

@@ -4,9 +4,10 @@ import { ROOM_CAPACITY, ROOM_REACTIONS, type LobbyPlayer, type RoomSettings, typ
 import { SupporterBadge } from './SupporterBadge';
 import { BadgeMarks } from './BadgeMark';
 import { botLabel } from './SoloSetup';
-import { canTakeSeat, seatMap, settingsLine, shrinkState, type PendingSeat, type Seat, type SeatTo } from './lobbyRules';
+import { canTakeSeat, watchBlocked, seatMap, settingsLine, shrinkState, type PendingSeat, type Seat, type SeatTo } from './lobbyRules';
 import { useDialog } from './useDialog';
 import { isImportedSpec } from '../net/imported';
+import { isUnrankedSpec } from '../net/unranked';
 import { autosMentioned } from '../auto/available';
 import './room.css';
 
@@ -30,6 +31,8 @@ export interface RoomBots {
   /** seat a bot on `a`, at `tier` (else the panel's tier) */
   onAdd: (a: Alliance, tier?: string) => void;
   onRemove: (id: string) => void;
+  /** opens the bot's own setup drawer; absent on a server without `'botSetup'` */
+  onSetup?: (id: string) => void;
 }
 
 /** the host's settings panel; absent for everyone else */
@@ -95,6 +98,8 @@ export interface RoomScreenProps {
   startLabel: (p: LobbyPlayer) => string;
   /** this seat's role control (the Close/Far swap), drawn in your own card */
   swap?: ReactNode;
+  /** the partner is asking to swap: a phone shows `swap` on the page, not only in the seat's sheet */
+  swapAsk?: boolean;
   onSetup: () => void;
   /** may the host move this member? (`hostMoveOffered`) */
   canMove: (p: LobbyPlayer) => boolean;
@@ -120,6 +125,8 @@ export interface RoomScreenProps {
     start?: { label: string; disabled: boolean; onClick: () => void };
   };
   drawer: ReactNode;
+  /** whose setup the drawer holds ("Your setup") */
+  drawerTitle: string;
   drawerOpen: boolean;
   onCloseDrawer: () => void;
 }
@@ -163,6 +170,7 @@ export function RoomScreen(props: RoomScreenProps) {
       ? [...props.watchers, { id: myId, name: me?.name ?? 'You' }]
       : props.watchers.filter((w) => !(pending && pending.to !== 'watch' && w.id === pending.id));
   const watchingNow = spectating || pending?.to === 'watch';
+  const noWatch = props.canWatch && !watchingNow ? watchBlocked(players, props.hostId, myId) : null;
   /** the side a host is dragging a card over, for the drop outline */
   const [dropOn, setDropOn] = useState<Alliance | null>(null);
   const [dragged, setDragged] = useState<{ id: string; from: Alliance } | null>(null);
@@ -292,13 +300,20 @@ export function RoomScreen(props: RoomScreenProps) {
             </div>
           )}
           {moving && (
-            <button type="button" className="ds-btn small" disabled={otherFull} onClick={() => props.onMove(p.clientId, other)}>
-              Move to {other}
+            <button type="button" className="ds-btn small" aria-label={`Move ${p.name} to ${other}`} disabled={otherFull} onClick={() => props.onMove(p.clientId, other)}>
+              <span className="rm-move-long">Move to </span>
+              <span className="rm-move-side">{other}</span>
+            </button>
+          )}
+          {/* with a drawer of its own, a bot's difficulty is in there: the card's one row holds three buttons */}
+          {p.bot && props.bots?.onSetup && (
+            <button type="button" className="ds-btn small" aria-label={`${p.name} setup`} onClick={() => props.bots?.onSetup?.(p.clientId)}>
+              Setup
             </button>
           )}
           {p.bot && props.bots && (
             <>
-              <select
+              {!props.bots.onSetup && <select
                 className="ds-select rm-tier"
                 aria-label={`${p.name}: difficulty`}
                 value={p.bot}
@@ -313,7 +328,7 @@ export function RoomScreen(props: RoomScreenProps) {
                     {botLabel(t)}
                   </option>
                 ))}
-              </select>
+              </select>}
               <button type="button" className="ds-btn small" aria-label={`Remove ${p.name}`} onClick={() => props.bots?.onRemove(p.clientId)}>
                 Remove
               </button>
@@ -376,7 +391,13 @@ export function RoomScreen(props: RoomScreenProps) {
                 )}
               </h2>
               {props.canWatch && !watchingNow && (
-                <button type="button" className="ds-btn small" disabled={props.watchersKnown && shownWatchers.length >= props.watcherCap} onClick={props.onWatch}>
+                <button
+                  type="button"
+                  className="ds-btn small"
+                  title={noWatch ?? (props.isHost ? 'Another driver becomes the host' : undefined)}
+                  disabled={!!noWatch || (props.watchersKnown && shownWatchers.length >= props.watcherCap)}
+                  onClick={props.onWatch}
+                >
                   Watch
                 </button>
               )}
@@ -385,7 +406,7 @@ export function RoomScreen(props: RoomScreenProps) {
               {!props.watchersKnown ? (
                 <li className="rm-empty">This server doesn’t list them</li>
               ) : shownWatchers.length === 0 ? (
-                <li className="rm-empty">Nobody is watching</li>
+                <li className="rm-empty">{noWatch ?? 'Nobody is watching'}</li>
               ) : (
                 shownWatchers.map((w) => (
                   <li key={w.id} className={`rm-watcher${w.id === myId ? ' mine' : ''}`}>
@@ -437,7 +458,7 @@ export function RoomScreen(props: RoomScreenProps) {
           </button>
         )}
       </footer>
-      {props.drawerOpen && <SetupDrawer onClose={props.onCloseDrawer}>{props.drawer}</SetupDrawer>}
+      {props.drawerOpen && <SetupDrawer title={props.drawerTitle} onClose={props.onCloseDrawer}>{props.drawer}</SetupDrawer>}
     </div>
   );
 }
@@ -448,14 +469,14 @@ export function RoomScreen(props: RoomScreenProps) {
  * Escape reached the room's own handler, which is Leave. Its own component because the hook
  * runs for as long as the element is mounted.
  */
-function SetupDrawer({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+export function SetupDrawer({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useDialog<HTMLElement>(onClose);
   return (
     <>
       <div className="rm-scrim" onClick={onClose} aria-hidden="true" />
-      <aside ref={ref} className="rm-drawer" role="dialog" aria-modal="true" aria-label="Your setup" tabIndex={-1}>
+      <aside ref={ref} className="rm-drawer" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
         <div className="rm-drawer-h">
-          <h2 className="ds-dialog-title">Your setup</h2>
+          <h2 className="ds-dialog-title">{title}</h2>
           <button type="button" className="ds-btn primary" onClick={onClose}>
             Done
           </button>
@@ -471,7 +492,7 @@ function SetupDrawer({ onClose, children }: { onClose: () => void; children: Rea
  * change recolours a button and moves nothing. A full side cannot shrink (the server refuses it),
  * and says so on the button (`shrinkState`).
  */
-function HostPanel({
+export function HostPanel({
   host,
   players,
   capacity,
@@ -564,19 +585,19 @@ function HostPanel({
         )}
         {host.imports && (
           <div className="rm-set-row">
-            <dt>Imported robots</dt>
+            <dt>Robots</dt>
             <dd className="ds-segs">
-              {seg(set.importedRobots !== 'off', 'Allowed', () => host.onSettings({ importedRobots: 'on' }))}
-              {/* the server refuses this while any seat holds an import (it never demotes anyone: a
+              {seg(set.importedRobots !== 'off', 'Any', () => host.onSettings({ importedRobots: 'on' }))}
+              {/* the server refuses this while any seat holds an imported or sandbox robot (it never demotes anyone: a
                   swapped robot would desync that player's own prediction), so the button says so first */}
               {(() => {
-                const inUse = set.importedRobots !== 'off' && players.some((p) => !p.bot && isImportedSpec(p.spec));
+                const inUse = set.importedRobots !== 'off' && players.some((p) => !p.bot && isUnrankedSpec(p.spec));
                 return seg(
                   set.importedRobots === 'off',
-                  'Not allowed',
+                  'Standard only',
                   () => host.onSettings({ importedRobots: 'off' }),
                   inUse,
-                  inUse ? 'A driver here is using an imported robot' : undefined,
+                  inUse ? 'A driver here is not using a standard robot' : undefined,
                 );
               })()}
             </dd>

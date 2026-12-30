@@ -1,5 +1,6 @@
 import type { Check } from './harness';
-import { cmd, mkWorld, mkWorld3d, mkWorld3dPair, run, run3d, setup } from './harness';
+import { OLD_PRESETS } from './fixtures/oldPresets';
+import { cmd, midDrive, mkWorld, mkWorld3d, mkWorld3dPair, run, run3d, setup } from './harness';
 import { step3d } from '../../src/games/biobuzz/sim3d/step3d';
 import { createBiobuzzWorld } from '../../src/games/biobuzz/spawn';
 import { engineFor, disposeEngineFor } from '../../src/games/biobuzz/sim3d/engineImpl';
@@ -12,7 +13,7 @@ import { bbFootprint, bbMouths, bbPlacePointLocal, bbRampSettled, mouthAxes } fr
 import { retrieveFromFlower, bbFlowerAtIntakeMouth, placeInFlower } from '../../src/games/biobuzz/play';
 import { BB_INTAKE_KINDS, type BbIntakeKind } from '../../src/games/biobuzz/mechs';
 import { PHYS_ALLOWED_ERROR, PHYS_LENGTH_UNIT, SIM_PATCH } from '../../src/config';
-import { ReplayPlayer, ReplayRecorder } from '../../src/sim/replay';
+import { stampReplayRules, ReplayPlayer, ReplayRecorder } from '../../src/sim/replay';
 import {
   BB3_FLOWER_NECTAR_SORT_D,
   BB3_FLOWER_CAGE_SEGMENTS,
@@ -20,7 +21,6 @@ import {
   BB3_FLOWER_RING_SEGMENTS,
   BB3_FLOWER_SCATTER_FRAC,
   BB_FLOWERS,
-  BB_PRESETS,
   bbFlowerReachOf,
   BB_FLOWER_LOW_HOLE,
   BB_FLOWER_LOW_Z,
@@ -236,7 +236,7 @@ export function flower3dChecks(check: Check): void {
   {
     const w = mkWorld3d('free', 904);
     w.balls.length = 0;
-    w.simPatch = 0; // what `ReplayPlayer` writes for an unstamped replay
+    stampReplayRules(w, [], 0); // what `ReplayPlayer` writes for an unstamped replay
     const f = BB_FLOWERS[F];
     w.balls.push({
       id: 1, color: 'red', state: { kind: 'ground' }, pos: { x: f.x, y: f.y }, vel: { x: 0, y: 0 },
@@ -402,6 +402,7 @@ export function flower3dChecks(check: Check): void {
     // actually testing passed. The colours and the balls are two mirrors of one multiset
     // (`elements.ts`), so a fixture that clears one has to clear the other.
     rob.hopper.length = 0;
+    delete rob.bbStage; // (and it was up while it was full)
     rob.lastIntakeAt = -99;
     // park the robot's chassis FRAME FACE flush on the foot: `BB_PLACE_REACH` out from the ring
     // centre, the same "chassis face flush" convention `bbFlowerAtIntake`'s own reach numbers are
@@ -430,6 +431,7 @@ export function flower3dChecks(check: Check): void {
     for (let t = 0; t < 300; t++) step3d(w, 1 / 60, new Map());
     const rob = w.robots[0];
     rob.hopper.length = 0;
+    delete rob.bbStage; // (and it was up while it was full)
     rob.lastIntakeAt = -99;
     const f = BB_FLOWERS[F];
     const wantX = f.x + BB_PLACE_REACH + bbFootprint(rob.spec).front;
@@ -494,6 +496,7 @@ export function flower3dChecks(check: Check): void {
     for (let t = 0; t < 300; t++) step3d(w2, 1 / 60, new Map());
     const rob2 = w2.robots[0];
     rob2.hopper.length = 0;
+    delete rob2.bbStage;
     rob2.lastIntakeAt = -99;
     rob2.pos.x = wantX + 20;
     rob2.pos.y = wantY;
@@ -520,6 +523,7 @@ export function flower3dChecks(check: Check): void {
     // actually testing passed. The colours and the balls are two mirrors of one multiset
     // (`elements.ts`), so a fixture that clears one has to clear the other.
     rob.hopper.length = 0;
+    delete rob.bbStage; // (and it was up while it was full)
     rob.lastIntakeAt = -99;
     const f = BB_FLOWERS[F];
     rob.pos.x = f.x + BB_PLACE_REACH + bbFootprint(rob.spec).front;
@@ -542,6 +546,7 @@ export function flower3dChecks(check: Check): void {
     for (let t = 0; t < 300; t++) step3d(w, 1 / 60, new Map());
     const rob = w.robots[0];
     rob.hopper.length = 0;
+    delete rob.bbStage; // (and it was up while it was full)
     rob.lastIntakeAt = -99;
     const f = BB_FLOWERS[F];
     rob.pos.x = f.x + BB_PLACE_REACH + bbFootprint(rob.spec).front;
@@ -573,6 +578,7 @@ export function flower3dChecks(check: Check): void {
     for (let t = 0; t < 300; t++) step3d(w, 1 / 60, new Map());
     const rob = w.robots[0];
     rob.hopper.length = 0;
+    delete rob.bbStage; // (and it was up while it was full)
     rob.lastIntakeAt = -99;
     const f = BB_FLOWERS[F];
     rob.pos = { x: f.x + bbFootprint(rob.spec).front + 20, y: f.y };
@@ -657,6 +663,7 @@ export function flower3dChecks(check: Check): void {
         const r3 = w3.robots[0];
         r3.autoIntake = false;
         r3.hopper.length = 0;
+        delete r3.bbStage;
         r3.lastIntakeAt = -99;
         if (kind === 'ramp') {
           r3.bbRampOut = true;
@@ -748,6 +755,7 @@ export function flower3dChecks(check: Check): void {
     rob.pos.x = f.x + local.x;
     rob.pos.y = f.y - local.y;
     rob.hopper = [];
+    delete rob.bbStage;
     let id = 1;
     const hold = (): void => {
       const b = { id: id++, color: 'yellow', state: { kind: 'held', robot: rob.id, slot: rob.hopper.length }, pos: { x: rob.pos.x, y: rob.pos.y }, vel: { x: 0, y: 0 }, z: 0, vz: 0, r: BB_POLLEN_R } as Artifact;
@@ -1160,7 +1168,7 @@ function flowerChassisChecks(check: Check): void {
   // Found by `scratch/flowersweep.ts`: a slow approach to F4 with a wiggle ended at z 0.34 beside
   // the plates, and 4 s of full drive, strafe and turn moved it 0.004 in.
   {
-    const w = mkWorld3d('free', 9956, BB_PRESETS[1]);
+    const w = mkWorld3d('free', 9956, OLD_PRESETS[1]);
     w.balls.length = 0;
     const r = facing(w, 3, -10, 8);
     step3d(w, 1 / 60, new Map());
@@ -1210,7 +1218,7 @@ function flowerChassisChecks(check: Check): void {
       [1, 0, 30, -6],
       [0, 1, 150, 8],
     ]) {
-      const w = mkWorld3dPair('free', 9400 + vi, BB_PRESETS[vi], BB_PRESETS[1]);
+      const w = mkWorld3dPair('free', 9400 + vi, OLD_PRESETS[vi], OLD_PRESETS[1]);
       w.balls.length = 0;
       const f = BB_FLOWERS[i];
       const n = inward(i);
@@ -1233,7 +1241,7 @@ function flowerChassisChecks(check: Check): void {
         step3d(w, 1 / 60, c);
         if (Math.abs(a.z ?? 0) > Math.abs(worst)) {
           worst = a.z ?? 0;
-          where = `victim ${BB_PRESETS[vi].name} at F${i + 1} ang ${ang} lat ${lat} t=${t}`;
+          where = `victim ${OLD_PRESETS[vi].name} at F${i + 1} ang ${ang} lat ${lat} t=${t}`;
         }
       }
       disposeEngineFor(w);
@@ -1254,7 +1262,7 @@ function flowerChassisChecks(check: Check): void {
  * height rather than only at the top ring. It is the same `bbFlowerDropSlack` either way.
  */
 function flowerStagedScatterChecks(check: Check): void {
-  const staged = (seed: number): World => createBiobuzzWorld('free', seed, [setup(0, 'blue', REACHING)], undefined, '3d');
+  const staged = (seed: number): World => midDrive('free', createBiobuzzWorld('free', seed, [setup(0, 'blue', REACHING)], undefined, '3d'));
   const cols = (w: World, i: number) => {
     const f = BB_FLOWERS[i];
     return w.balls
@@ -1329,6 +1337,7 @@ function flowerStagedScatterChecks(check: Check): void {
     for (let p = 0; p < 6; p++) {
       park();
       rob.hopper.length = 0;
+      delete rob.bbStage;
       rob.lastIntakeAt = -99;
       const byId = new Map(w.balls.map((b) => [b.id, b] as const));
       const took = flowerRetrieve3d(w, w.biobuzz!, rob, cmd({ intake: true }), true, byId, kindOfIn(w));
@@ -1495,6 +1504,7 @@ function placeRig(seed: number, n: number, nectarFirst: boolean): World {
   rob.pos.x = f.x + local.x;
   rob.pos.y = f.y - local.y;
   rob.hopper = [];
+  delete rob.bbStage;
   for (let k = 0; k < n; k++) {
     const nect = nectarFirst && k === 0;
     rob.hopper.push(nect ? 'blue' : 'yellow');
@@ -1578,6 +1588,7 @@ function placeDrain(w: World, n: number): number {
   for (let p = 0; p < n + 3; p++) {
     park();
     rob.hopper.length = 0;
+    delete rob.bbStage; // (and it was up while it was full)
     rob.lastIntakeAt = -99;
     const byId = new Map(w.balls.map((b) => [b.id, b] as const));
     const took = flowerRetrieve3d(w, w.biobuzz!, rob, cmd({ intake: true }), true, byId, kindOfIn(w));
@@ -1767,6 +1778,7 @@ function flowerScatterChecks(check: Check): void {
       for (let t = 0; t < 200; t++) step3d(w, 1 / 60, new Map());
       const r = w.robots[0];
       r.hopper.length = 0;
+      delete r.bbStage;
       r.lastIntakeAt = -99;
       const f = BB_FLOWERS[i];
       const n = FLOWER_MOUTH[f.wall];
@@ -1854,6 +1866,7 @@ function flowerScatterChecks(check: Check): void {
         for (let t = 0; t < 200; t++) step3d(w, 1 / 60, new Map());
         const r = w.robots[0];
         r.hopper.length = 0;
+        delete r.bbStage;
         r.lastIntakeAt = -99;
         const n = FLOWER_MOUTH[f.wall];
         const foot = bbFootprint(r.spec).front;

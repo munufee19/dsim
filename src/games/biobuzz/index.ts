@@ -17,7 +17,8 @@ import { drawBiobuzzFlowerReadout } from './drawFlowerReadout';
 import { drawBiobuzzRobot } from './drawRobot';
 import { bbSpecSheet, bbStatTiles } from './labels';
 import { restBiobuzzMenuWorld } from './menuRest';
-import { BB_PRESET_LIST, BB_REAL_PRESETS, bbSpecMatches } from './presets';
+import { BB_PRESET_FILTERS } from './presetFilters';
+import { BB_PRESET_LIST, BB_STARTER_BOTS, bbSpecMatches } from './presets';
 import { BIOBUZZ_SIM } from './sim';
 import { BiobuzzStartEditor } from './StartEditor';
 import { BIOBUZZ_TUTORIAL } from './tutorial';
@@ -116,7 +117,9 @@ export const BIOBUZZ_MODULE: GameModule = {
   presets: {
     list: BB_PRESET_LIST,
     matches: bbSpecMatches,
-    realCount: BB_REAL_PRESETS,
+    real: (p) => BB_STARTER_BOTS.some((s) => s.name === p.name),
+    filters: BB_PRESET_FILTERS,
+    first: 'Honeybee',
   },
   /**
    * THE SCENE GALLERY, alpha-only — `devRoutesEnabled()` gates it inside `devRouteFor`, so a
@@ -166,16 +169,16 @@ export const BIOBUZZ_MODULE: GameModule = {
    */
   scene: () => import('./scene/renderScene').then((m) => m.createBiobuzzScene),
   /**
-   * THE ROBOT-BUILDER TURNTABLE, out of the SAME chunk (`docs/roadmap.md` item 1).
+   * THE ROBOT-BUILDER TURNTABLE, through the SAME chunk (`docs/roadmap.md` item 1).
    *
    * ⚠️ THE SPECIFIER IS `./scene/renderScene`, NOT `./scene/renderPreview`, AND THAT IS THE
    * POINT. One dynamic specifier is one Rollup chunk. Two would make three.js a hoisted shared
    * chunk with a thin facade either side — and a facade contains none of the marker strings
    * `scripts/bundleaudit.mjs` routes the `scene` budget by, so both would land in `other` and
-   * fail the audit for a reason that has nothing to do with size. `renderScene.ts` re-exports
-   * the preview factory; its header carries the same note.
+   * fail the audit for a reason that has nothing to do with size. `renderScene.ts` loads
+   * the preview's own small chunk from inside it (`loadRobotPreview`); its header carries the same note.
    */
-  previewScene: () => import('./scene/renderScene').then((m) => m.createRobotPreviewScene),
+  previewScene: () => import('./scene/renderScene').then((m) => m.loadRobotPreview()),
   /**
    * THE IDLE WARM (`preloadRoomView`), out of the SAME chunk and so the same `./scene/renderScene`
    * specifier as `scene` and `previewScene` (see the note above: a third specifier is a third chunk).

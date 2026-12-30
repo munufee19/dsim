@@ -3,16 +3,16 @@ import type { HudSnapshot } from '../game';
 import type { InputManager } from '../input/input';
 import type { MobileLayout, RobotSpec } from '../types';
 import {
-  TOUCH_JOY_MAX_RADIUS,
   packTouchControls,
+  touchBuildOf,
   touchLiveOf,
   touchReady,
   visibleTouchButtons,
   type PlacedTouchButton,
   type TouchButton,
+  type Viewport,
 } from './mobileActions';
-import { getViewPref, subscribeViewPref } from '../games/biobuzz/graphics/store';
-import { installViewKey, toggleViewPref } from '../games/biobuzz/graphics/viewKey';
+import { installViewKey } from '../games/biobuzz/graphics/viewKey';
 
 type Which = 'drive' | 'turn';
 interface StickRT {
@@ -28,13 +28,16 @@ const idleStick = (): StickRT => ({ active: false, touchId: null, bx: 0, by: 0, 
 /** viewport size, re-read on resize + orientation change. The pad arranges itself against it
  *  (`packTouchControls`), so a rotation re-lays the whole thing out rather than reinterpreting
  *  a fraction that was only ever right one way up. */
-function useViewport(): { w: number; h: number } {
-  const [vp, setVp] = useState(() => ({
-    w: typeof window !== 'undefined' ? window.innerWidth : 800,
-    h: typeof window !== 'undefined' ? window.innerHeight : 600,
-  }));
+export function useViewport(): Viewport {
+  const read = (): Viewport => {
+    // the notch, on the side it is really on (`phone.css`, `data-notch`)
+    const css = getComputedStyle(document.documentElement);
+    const side = (k: string): number => parseFloat(css.getPropertyValue(k)) || 0;
+    return { w: window.innerWidth, h: window.innerHeight, l: side('--ph-notch-l'), r: side('--ph-notch-r') };
+  };
+  const [vp, setVp] = useState(read);
   useEffect(() => {
-    const on = (): void => setVp({ w: window.innerWidth, h: window.innerHeight });
+    const on = (): void => setVp(read());
     window.addEventListener('resize', on);
     window.addEventListener('orientationchange', on);
     return () => {
@@ -45,7 +48,7 @@ function useViewport(): { w: number; h: number } {
   return vp;
 }
 
-/** one action button. Hold-style in play; draggable in edit if it has a stored slot.
+/** one action button, pressed for as long as it is held.
  *
  * `idle` (a press would do nothing right now) rides the ARIA label and the `.idle` ghosting,
  * never the drawn label: `label` renders INSIDE the circle, so a suffix there wraps and
@@ -59,12 +62,9 @@ function ActionButton({
   size,
   left,
   top,
-  editing,
-  draggable,
+  fade = 0,
   onDown,
   onUp,
-  onDrag,
-  onDragEnd,
 }: {
   label: string;
   aria: string;
@@ -74,61 +74,20 @@ function ActionButton({
   size: number;
   left: number;
   top: number;
-  editing: boolean;
-  draggable: boolean;
+  /** the player's own see-through (`MobileTweak`) */
+  fade?: number;
   onDown: () => void;
   onUp: () => void;
-  onDrag: (clientX: number, clientY: number) => void;
-  onDragEnd: () => void;
 }) {
   const [pressed, setPressed] = useState(false);
-  const dragging = useRef(false);
-  // POSITION AND SIZE ONLY — the type scale is `.mobile-btn` / `.mobile-btn.shoot`
+  // A BUTTON THAT GOES AWAY UNDER A FINGER LETS GO: its touchend goes to an element no longer on the page
+  const letGo = useRef<(() => void) | null>(null);
+  letGo.current = pressed ? onUp : null;
+  useEffect(() => () => letGo.current?.(), []);
+  // POSITION, SIZE AND THE PLAYER'S FADE ONLY — the type scale is `.mobile-btn` / `.mobile-btn.shoot`
   // in the sheet, where the colours already live (`.mb-ico`/`.mb-lbl` size off it in em).
-  const style: React.CSSProperties = { left, top, width: size, height: size };
+  const style: React.CSSProperties = { left, top, width: size, height: size, opacity: fade ? 1 - fade : undefined };
   const full = idle ? `${aria} (not available now)` : aria;
-  if (editing) {
-    // A button with no `mobileLayout` key of its own arranges itself, so it is drawn but not
-    // grabbable: the solid edge against the draggable ones' dashed edge is what says which is
-    // which, and the ARIA label says it in words.
-    if (!draggable) {
-      return (
-        <div className={`mobile-btn ${cls} fixed`} style={style} role="img" aria-label={`${full} (fixed position)`}>
-          <span className="mb-ico" aria-hidden>
-            {glyph}
-          </span>
-          <span className="mb-lbl">{label}</span>
-        </div>
-      );
-    }
-    return (
-      <button
-        type="button"
-        className={`mobile-btn ${cls} editing`}
-        style={style}
-        onPointerDown={(e) => {
-          e.stopPropagation();
-          e.preventDefault();
-          dragging.current = true;
-          (e.target as HTMLElement).setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={(e) => {
-          if (dragging.current) onDrag(e.clientX, e.clientY);
-        }}
-        onPointerUp={(e) => {
-          dragging.current = false;
-          (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
-          onDragEnd();
-        }}
-        aria-label={`${full} (drag to move)`}
-      >
-        <span className="mb-ico" aria-hidden>
-          {glyph}
-        </span>
-        <span className="mb-lbl">{label}</span>
-      </button>
-    );
-  }
   const down = (e: React.TouchEvent): void => {
     e.stopPropagation();
     setPressed(true);
@@ -163,8 +122,7 @@ export function MobileControls({
   hud,
   spec,
   layout,
-  editing = false,
-  onLayoutChange,
+  covered = false,
 }: {
   inputManager: InputManager;
   /**
@@ -182,78 +140,74 @@ export function MobileControls({
    * the wire because that is what they spawned with in every mode this pad renders in.
    */
   spec: RobotSpec;
-  /** editable touch-control layout (centres as viewport fractions) */
+  /** what the player moved, hid and resized (`MobileLayoutEditor`) */
   layout: MobileLayout;
-  /** edit mode: drag controls to reposition instead of driving */
-  editing?: boolean;
-  /** called (on drag release) with the new layout to persist */
-  onLayoutChange?: (l: MobileLayout) => void;
+  /** the turn screen or the match menu is over the match */
+  covered?: boolean;
 }) {
   const vp = useViewport();
-  const scale = layout.scale;
-
-  /**
-   * THE 2D ⇄ 3D TOGGLE (plan-3d.md §4.3: "a `view` key in `MobileLayout`").
-   *
-   * A phone has no `t` key, so the touch layer needs a control of its own — and this is the one
-   * surface where the 3D view's default camera is already the overhead shot
-   * (`GameController.sceneCameraFor` returns `'overhead'` on a coarse pointer), so switching is
-   * a genuine choice between two readable pictures rather than a downgrade.
-   *
-   * It is NOT part of the draggable `MobileLayout`, deliberately: a layout key would mean a new
-   * field in `src/types.ts` and a settings migration, on another lane's files, for a button that
-   * is pressed twice a session. It is pinned to the top strip instead — the band `onTouchStart`
-   * already refuses to start a drive stick in ("leave the top strip for chips / menu"), so it
-   * cannot be hit by a thumb reaching for the joystick.
-   *
-   * Hidden while EDITING the layout: everything else on that screen is draggable and a fixed
-   * control among them reads as one that will not move.
-   */
-  const [view, setView] = useState(() => getViewPref());
-  useEffect(() => subscribeViewPref(setView), []);
   // the key is reference-counted, so holding it here costs nothing on a device that has no
   // keyboard and works immediately on one that does (a tablet with a case, a Chromebook in
   // tablet mode) without waiting on a mount somewhere else
   useEffect(() => installViewKey(), []);
   const game = hud?.game ?? 'decode';
-  const showView = !editing && game === 'biobuzz';
-
-  // live-editable working copy while in edit mode (persist on release)
-  const [edit, setEdit] = useState<MobileLayout>(layout);
-  useEffect(() => {
-    setEdit(layout);
-  }, [layout, editing]);
-  const L = editing ? edit : layout;
 
   // joystick runtime lives in a ref (touch matching) + a force-render tick
   const sticks = useRef<{ drive: StickRT; turn: StickRT }>({ drive: idleStick(), turn: idleStick() });
   const [, force] = useReducer((n: number) => n + 1, 0);
 
-  const maxR = TOUCH_JOY_MAX_RADIUS * scale;
+  /** bumped when everything is let go, so a button drawn pressed is drawn again */
+  const [pad, setPad] = useState(0);
+  // EVERYTHING IS LET GO when the phone leaves the match: the app switched away, a call, the turn screen,
+  // or this pad unmounting. The browser does not promise a touchend for any of them, and without one the
+  // robot kept driving. A finger still down does nothing until it is lifted and put back.
+  useEffect(() => {
+    const letGo = (): void => {
+      inputManager.releaseVirtual();
+      sticks.current = { drive: idleStick(), turn: idleStick() };
+      setPad((n) => n + 1);
+    };
+    const hidden = (): void => {
+      if (document.hidden) letGo();
+    };
+    if (covered) letGo();
+    window.addEventListener('blur', letGo);
+    window.addEventListener('pagehide', letGo);
+    document.addEventListener('visibilitychange', hidden);
+    return () => {
+      inputManager.releaseVirtual();
+      window.removeEventListener('blur', letGo);
+      window.removeEventListener('pagehide', letGo);
+      document.removeEventListener('visibilitychange', hidden);
+    };
+  }, [inputManager, covered]);
 
   // WHICH BUTTONS, AND WHERE. Both are derived — the set from `ACTION_GAMES` through the game's
   // own table, the arrangement from the live viewport — so a season that adds an action cannot
   // silently leave it unreachable on touch, and neither answer depends on the orientation the
   // player's stored layout happened to be tuned in.
-  const buttons = hud
-    ? visibleTouchButtons(game, {
-        spec,
-        autoIntake: hud.autoIntake,
-        autoFire: hud.autoFire,
-        fieldCentric: hud.fieldCentric,
-        aimAssist: hud.aimAssist,
-      })
-    : [];
-  const packed = packTouchControls(buttons, L, vp);
-  // laying the pad out is not driving it: every button that exists is drawn live there
-  const live = hud && !editing ? touchLiveOf(hud) : null;
+  const buttons = hud ? visibleTouchButtons(game, touchBuildOf(hud, spec), layout, hud.partner) : [];
+  const packed = packTouchControls(buttons, layout, vp);
+  /** how far a finger pushes a stick for full power: just inside its ring */
+  const maxR = packed.drive.size * 0.45;
+  const live = hud ? touchLiveOf(hud) : null;
+
+  /** a stick's finger is up: centred, and off the command */
+  const freeStick = (which: Which): void => {
+    inputManager.setVirtualInput(which === 'drive' ? { driveX: 0, driveY: 0 } : { rotate: 0 });
+    sticks.current[which] = idleStick();
+  };
 
   const onTouchStart = (e: React.TouchEvent): void => {
-    if (editing) return;
+    // a stick whose finger is no longer on the glass missed its end; it is free for this one
+    for (const which of ['drive', 'turn'] as Which[]) {
+      const id = sticks.current[which].touchId;
+      if (id !== null && !Array.from(e.touches).some((t) => t.identifier === id)) freeStick(which);
+    }
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.clientY < vp.h * 0.3) continue; // leave the top strip for chips / menu
-      const which: Which = t.clientX < vp.w / 2 ? 'drive' : 'turn';
+      const which: Which = t.clientX < vp.w / 2 !== !!layout.rightDrive ? 'drive' : 'turn';
       const st = sticks.current[which];
       if (st.active) continue; // that stick already owns a finger
       sticks.current[which] = { active: true, touchId: t.identifier, bx: t.clientX, by: t.clientY, hx: 0, hy: 0 };
@@ -262,7 +216,6 @@ export function MobileControls({
   };
 
   const onTouchMove = (e: React.TouchEvent): void => {
-    if (editing) return;
     for (let i = 0; i < e.touches.length; i++) {
       const t = e.touches[i];
       for (const which of ['drive', 'turn'] as Which[]) {
@@ -287,26 +240,14 @@ export function MobileControls({
   };
 
   const onTouchEnd = (e: React.TouchEvent): void => {
-    if (editing) return;
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       for (const which of ['drive', 'turn'] as Which[]) {
-        if (sticks.current[which].touchId !== t.identifier) continue;
-        if (which === 'drive') inputManager.setVirtualInput({ driveX: 0, driveY: 0 });
-        else inputManager.setVirtualInput({ rotate: 0 });
-        sticks.current[which] = idleStick();
+        if (sticks.current[which].touchId === t.identifier) freeStick(which);
       }
     }
     force();
   };
-
-  // drag a control's HOME position in edit mode (clamped on-screen, persisted on release)
-  const dragControl = (name: Exclude<keyof MobileLayout, 'scale'>, clientX: number, clientY: number): void => {
-    const x = Math.max(0.04, Math.min(0.96, clientX / vp.w));
-    const y = Math.max(0.06, Math.min(0.94, clientY / vp.h));
-    setEdit((prev) => ({ ...prev, [name]: { x, y } }));
-  };
-  const commit = (): void => onLayoutChange?.(edit);
 
   /** a press on one button — held bits go on the command, taps fire one edge */
   const press = (b: TouchButton, down: boolean): void => {
@@ -321,28 +262,12 @@ export function MobileControls({
     const cx = st.active ? st.bx : home.x;
     const cy = st.active ? st.by : home.y;
     const r = home.size / 2;
-    const dragHandlers = editing
-      ? {
-          onPointerDown: (e: React.PointerEvent) => {
-            e.stopPropagation();
-            e.preventDefault();
-            (e.target as HTMLElement).setPointerCapture(e.pointerId);
-          },
-          onPointerMove: (e: React.PointerEvent) => {
-            if (e.buttons || e.pressure > 0) dragControl(which, e.clientX, e.clientY);
-          },
-          onPointerUp: (e: React.PointerEvent) => {
-            (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
-            commit();
-          },
-        }
-      : {};
+    const fade = layout.tweaks?.[which]?.fade;
     return (
       <div
         key={which}
-        className={`mobile-joystick-base${st.active ? ' active' : ''}${editing ? ' editing' : ''}`}
-        style={{ left: cx, top: cy, width: r * 2, height: r * 2 }}
-        {...dragHandlers}
+        className={`mobile-joystick-base${st.active ? ' active' : ''}`}
+        style={{ left: cx, top: cy, width: r * 2, height: r * 2, opacity: fade ? 1 - fade : undefined }}
       >
         <div className="mobile-joystick-label">{which === 'drive' ? 'DRIVE' : 'TURN'}</div>
         <div
@@ -361,7 +286,7 @@ export function MobileControls({
     const b = p.button;
     return (
       <ActionButton
-        key={b.action}
+        key={`${b.action}:${pad}`}
         label={b.label}
         aria={b.aria}
         idle={live !== null && !touchReady(b, live)}
@@ -370,23 +295,18 @@ export function MobileControls({
         size={p.size}
         left={p.x}
         top={p.y}
-        editing={editing}
-        draggable={b.slot !== undefined}
+        fade={layout.tweaks?.[b.action]?.fade}
         onDown={() => press(b, true)}
         onUp={() => press(b, false)}
-        onDrag={(cx, cy) => b.slot && dragControl(b.slot, cx, cy)}
-        onDragEnd={commit}
       />
     );
   };
 
   return (
     <>
-      {/* LOW-Z full-screen touch capture (below the HUD, so MENU/chips still work).
-          Disabled in edit mode so the draggable controls own the pointer. */}
+      {/* LOW-Z full-screen touch capture (below the HUD, so MENU/chips still work) */}
       <div
         className="mobile-touch"
-        style={{ pointerEvents: editing ? 'none' : 'auto' }}
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
@@ -397,16 +317,6 @@ export function MobileControls({
           so the canvas keeps its drag, and anything in it that is meant to be pressed has to
           re-enable them ON ITSELF (docs/area/ui.md). `.mobile-btn` does. */}
       <div className="mobile-overlay">
-        {showView && (
-          <button
-            className="game-btn mobile-view-btn"
-            data-hud-band
-            onClick={toggleViewPref}
-            aria-pressed={view === '3d'}
-          >
-            {view === '3d' ? '3D' : '2D'}
-          </button>
-        )}
         {joystick('drive')}
         {joystick('turn')}
         {packed.buttons.map(renderButton)}

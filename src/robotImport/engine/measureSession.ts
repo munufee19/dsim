@@ -33,6 +33,28 @@ import { BB_POLLEN_R } from '../../games/biobuzz/config';
  */
 export const GAME_BALL_DIAMETERS_IN: readonly number[] = [2 * BALL_RADIUS, 2 * CHAIN_PARTICLE_R, 2 * BB_POLLEN_R];
 
+/**
+ * HOW LONG THE WORKER MAY SPEND ON ONE SEARCH, ms, from when it starts it. Save waits for a search (`listBehind`), so one
+ * that neither answers nor fails kept Save, Export and Test drive closed for good (2026-12-25). Past this it failed, and
+ * whatever waited behind it is asked again of a new worker. It is over ten times the slowest search on the largest robot
+ * measured. ⚠️ Only the WAIT ends: a computer that slept through a search answers after it, so its worker is kept for the
+ * answer (`SearchStuck.late`), one worker at most and for `LATE_CEILINGS` more of these, then stopped.
+ */
+export const SEARCH_CEILING_MS = 60_000;
+export const LATE_CEILINGS = 10;
+
+/** a search ran past `SEARCH_CEILING_MS` (`own`), or waited behind one that did */
+export class SearchStuck extends Error {
+  constructor(
+    readonly own: boolean,
+    /** the answer, should it still come; it stays open when it does not */
+    readonly late?: Promise<Found>,
+  ) {
+    super('the moving-part search did not answer');
+    this.name = 'SearchStuck';
+  }
+}
+
 export interface NormalisedModel {
   measurement: ImportMeasurement;
   /** MODEL frame, with normals: what was measured (and picked, and searched for moving parts) */
@@ -75,13 +97,19 @@ export class Measurer {
   private waits = new Map<string, Promise<void>>();
   /** orientations whose measurement threw in the worker, and what it threw (`prepare`) */
   private failed = new Map<string, Error>();
-  private calls = new Map<number, { resolve: (m: MeasureResponse) => void; reject: (e: Error) => void }>();
+  private calls = new Map<number, { resolve: (m: MeasureResponse) => void; reject: (e: Error) => void; find: boolean }>();
+  private watch: ReturnType<typeof setTimeout> | undefined;
+  /** ends the worker whose search is past the ceiling */
+  private endLate: (() => void) | undefined;
   private nextId = 1;
   /** the worker holds `model.full` (sent before the first search) */
   private fullSent = false;
   private readonly opts: MeasureOptions;
 
-  constructor(readonly model: PreparedModel) {
+  constructor(
+    readonly model: PreparedModel,
+    private readonly ceiling = SEARCH_CEILING_MS,
+  ) {
     this.opts = { format: model.format, fileUnit: model.fileUnit, pieceDiameters: GAME_BALL_DIAMETERS_IN };
   }
 
@@ -108,6 +136,10 @@ export class Measurer {
     const have = this.waits.get(key);
     if (have) return have;
     const p = this.orientOff(setup)
+      .catch((err) => {
+        if (err instanceof SearchStuck && !this.disposed) return this.orientOff(setup);
+        throw err;
+      })
       .then((oriented) => {
         this.put(key, { oriented });
       })
@@ -125,6 +157,19 @@ export class Measurer {
       .finally(() => this.waits.delete(key));
     this.waits.set(key, p);
     return p;
+  }
+
+  /**
+   * THE MEASUREMENT ALONE for `setup` (its wheels, hull, origin and frame), from the orientation `prepare` made: no
+   * model-frame parts, no full-detail copy, and no older orientation's copy let go. What the list as found is
+   * searched with (`ui/foundSearch.ts`): a setup with no moving parts, which is not the orientation on screen.
+   */
+  measureOnly(setup: ImportSetup): ImportMeasurement {
+    const key = orientKey(setup);
+    const failed = this.failed.get(key);
+    if (failed && !this.entries.has(key)) throw failed;
+    const entry = this.entries.get(key) ?? this.computeHere(setup);
+    return finishMeasure(entry.oriented, setup);
   }
 
   /** the measurement and the model-frame parts for `setup` (cached halves; see the file comment) */
@@ -211,7 +256,7 @@ export class Measurer {
       this.fullSent = true;
     }
     const frame = { sourceToModel: [...entry.oriented.sourceToModel], folds: entry.oriented.folds, removed: setup.removed ? [...setup.removed] : [] };
-    return this.call(w, (id) => ({ kind: 'find', id, frame, search }))
+    return this.call(w, (id) => ({ kind: 'find', id, frame, search }), true)
       .then((m) => {
         if (m.kind !== 'found') throw new Error('the measure worker answered a search with a measurement');
         return m.found;
@@ -219,7 +264,8 @@ export class Measurer {
       .catch((err) => {
         // the worker STOPPED: search here. A search that threw there would throw here too, after
         // seconds of this thread, so its error is passed on instead
-        if (this.disposed || this.worker) throw err;
+        if (err instanceof SearchStuck && !err.own && !this.disposed) return this.find(setup, search);
+        if (this.disposed || this.worker || err instanceof SearchStuck) throw err;
         console.warn('[import] searching off the main thread failed; searching here', err);
         return here();
       });
@@ -227,6 +273,8 @@ export class Measurer {
 
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.watch);
+    this.endLate?.();
     this.worker?.terminate();
     this.worker = null;
     this.noWorker = true;
@@ -263,11 +311,52 @@ export class Measurer {
   }
 
   /** post a request to the worker; resolves with its answer, rejects on its error or its end */
-  private call(w: Worker, req: (id: number) => MeasureRequest): Promise<MeasureResponse> {
+  private call(w: Worker, req: (id: number) => MeasureRequest, find = false): Promise<MeasureResponse> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.calls.set(id, { resolve, reject });
+      this.calls.set(id, { resolve, reject, find });
+      if (this.calls.size === 1) this.time();
       w.postMessage(req(id));
+    });
+  }
+
+  /** the worker takes its requests in order: the oldest is the one it is on, and a search is timed (`SEARCH_CEILING_MS`) */
+  private time(): void {
+    clearTimeout(this.watch);
+    const on = this.calls.values().next().value;
+    if (!on?.find) return;
+    this.watch = setTimeout(() => {
+      const waited = [...this.calls.values()];
+      const w = this.worker;
+      this.calls.clear();
+      this.worker = null;
+      this.fullSent = false;
+      const late = w ? this.lateOf(w) : undefined;
+      for (const c of waited) c.reject(c === on ? new SearchStuck(true, late) : new SearchStuck(false));
+    }, this.ceiling);
+  }
+
+  /** the next answer of `w`, the one it is late with; then it is stopped, as on an error, a second late one or the end */
+  private lateOf(w: Worker): Promise<Found> {
+    this.endLate?.();
+    return new Promise((resolve) => {
+      const end = (): void => {
+        clearTimeout(t);
+        w.onmessage = null;
+        w.onerror = null;
+        w.terminate();
+        if (this.endLate === end) this.endLate = undefined;
+      };
+      const t = setTimeout(end, this.ceiling * LATE_CEILINGS);
+      this.endLate = end;
+      w.onmessage = (e: MessageEvent<MeasureResponse>) => {
+        end();
+        if (e.data.kind === 'found') resolve(e.data.found);
+      };
+      w.onerror = (e) => {
+        e.preventDefault();
+        end();
+      };
     });
   }
 
@@ -289,6 +378,7 @@ export class Measurer {
       const call = this.calls.get(m.id);
       if (!call) return;
       this.calls.delete(m.id);
+      this.time();
       if (m.kind === 'error') call.reject(new Error(m.message));
       else call.resolve(m);
     };
@@ -297,6 +387,7 @@ export class Measurer {
       // the worker is gone: every call falls back to measuring here, and so does every later one
       this.worker = null;
       this.noWorker = true;
+      clearTimeout(this.watch);
       w.terminate();
       for (const c of this.calls.values()) c.reject(new Error(e.message || 'the measure worker stopped'));
       this.calls.clear();

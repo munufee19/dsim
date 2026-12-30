@@ -1,4 +1,284 @@
+# HANDOFF: 2026-12-29b (the FLOWER ramp clips nothing and is legal as it falls; `SIM_PATCH` 29)
+
+**State: `SIM_PATCH` 29 is a SERVER change (server first, then the site). No migration.** Owner: "Robot still illegal with intake and ramp. The ramp goes into the robot." Right on both. Rules in `docs/area/biobuzz.md` (search "The FLOWER ramp" and "COUNTS AT ITS FURTHEST").
+
+- **The ramp's arms went through the side plates** at the start and while the intake folded, on nearly every ramp robot. They go up and over their hinge now, and the sheet stands in front of the folded intake. Lane RENDER compares the ramp with the whole robot at every pose; it never had.
+- **The size rule counted the ramp where it lands**, 1.35 in short of its furthest out on the way down (`BB_RAMP_SWING_OUT`). Trowel was 24.9 in. Ramp robots over the limit load up to 1.5 in shorter; Trowel is 13 in long.
+- ⚠️ **A ramp, a double turret and a Box Tube together fit no chassis** (0.74 in over at the nearest; R105.B rules out a software interlock). Such a robot loads with a sweeper in place of the ramp, and the builder greys the pick.
+- On a robot 14 in tall a folded ramp counts for more of the start footprint (`squat`).
+- 16 pins in `smoke.ts` (`L2_MECH_PINS*`) were re-recorded: their dumper has a ramp and two intakes, so it is shorter. With only the size undone they were all the old pins.
+- ⚠️ Two PERF checks are red on the cloud box, by 2 to 11% (step3d p95 1.55 to 1.66 ms of 1.5, heavy-import reconcile 8.1 to 8.3 ms of 8). `7b90127`, before this, measures the same there (1.64 and 8.3).
+
+# HANDOFF: 2026-12-29 (the part count is out; `SIM_PATCH` 28)
+
+**State: `SIM_PATCH` 28 is a SERVER change (server first, then the site). No migration.** Owner, on the day before's R503 rule: "You should be able to do all the mechanisms without going over the servo limit. That is bs." They were right.
+
+- **`hardware.ts` is gone**, with everything that read it: the coercer's cuts, the greyed picks, the Motors and Servos counts. Mechanisms share drives, so every build fits eight and eight (`docs/area/biobuzz.md`, "R503 NEVER TAKES A PART OFF"). Do not count parts again.
+- ⚠️ **Robots loaded on alpha while `b22fced4` was live were cut and saved cut.** The app writes settings back on load. An account copy survives until that player next changes a setting. Production never had it.
+- **Kept from that build:** turrets that start ahead where they would hang out of the cube, the fixed intake that no longer starts lifted, cards and builder in the start pose, first-time setup on a computer.
+- **Harvester is 15 in long again**, with folding intakes.
+- **Presets:** Pollinator has two intakes now (346 solo, 302 in 2v2; was 305 and 242). Sniper, Skimmer and Beetle have a sorter.
+
+# HANDOFF: 2026-12-28f (R503 enforced, honest robot pictures, two start-of-match fixes; `SIM_PATCH` 27)
+
+**State: `SIM_PATCH` 27 is a SERVER change (server first, then the site). No migration.** Owner: "The robots move a different way than the home screen & I am pretty sure the robots are still illegal". Rules in `docs/area/biobuzz.md` (search "AND IT CAN BE BUILT" and "ONE ROBOT, ONE POSE").
+
+- (Taken out the next day, see above.) **R503, eight motors and eight servos, was enforced** (`src/games/biobuzz/hardware.ts`). 24 % of the builder's loadouts were over, and the Harvester bot. Stored robots that were over load with the least given up. The builder greys what will not fit and shows both counts.
+- **A turret could start over 18 in** because it spawned aimed at the HIVE. One that does not fit any way round starts facing ahead (Mason is one).
+- **A fixed intake beside a folding one started the match lifted and dropped.** Gone.
+- **The builder and the cards show the start pose**, like Home, inside the real 18 in cube. The old dashed box was the chassis, so every front intake looked over the limit.
+- **First-time setup on a computer**: it started robot-centric while calling field-centric easier, so W drove the robot sideways on screen, and its Whole field pick opened the driver camera. Both fixed (`matchView.ts`, `App.tsx`). Existing players keep their settings.
+- Not certain what the owner meant by "move a different way": asked in chat.
+
+# HANDOFF: 2026-12-28e (12 tuned BIOBUZZ presets, one preset picker, first-time setup on every device)
+
+**State: site change; no `SIM_PATCH`, no migration.** Owner: "Robot configuring is really hard. Give people a better way to select presets and onboard onto the game. Make sure the presets are extensive and actually competitive. All presets should be ranked-legal". Rules in `docs/area/ui.md` (search "PICKING A PRESET IS ONE COMPONENT" and "FIRST-TIME SETUP") and `docs/area/biobuzz.md` ("THE PRESETS", with every score).
+
+- **Presets**: 11 tuned robots and the StarterBot, now last. All but the StarterBot average 230 to 330 a match with Hard bots. Every card of all three games is checked ranked-legal; BIOBUZZ's are also counted against eight motors and eight servos (R503), which the builder still does not enforce.
+- **`RobotPicker`** is the only way presets are shown: New robot (a popup now), the builder's Pick a robot half, the phone builder, first-time setup. A pick keeps the player's team and driving settings; a DECODE card used to put robot-centric back.
+- **The card line names the intake** in BIOBUZZ, or three single turrets read the same.
+- **First-time setup** (`FirstSetup.tsx`, was `PhoneSetup.tsx`) opens for any device with nothing stored. ⚠️ A script with a clean profile must set `decodesim.phoneSetup.v1` to `done`.
+- **Test scenes** pinned with the old cards read `scripts/smoke-biobuzz/fixtures/oldPresets.ts`.
+- **Loosened, for how rollers are drawn or bolted**: lifted intake reach 0.52 in (was 0.50), start cube 0.02 in per intake in the drawn check only, a bolted intake 0.2 in into another robot (was 0.12).
+- Not re-tuned: DECODE's and Chain Reaction's cards, which are real teams' robots and three archetypes.
+
+# HANDOFF: 2026-12-28d (every BIOBUZZ robot is a legal size; `SIM_PATCH` 26)
+
+**State: `SIM_PATCH` 26 is a SERVER change (server first, then the site). No migration.** Owner: "There are still robots that are illegal". They were right: no check asked R102 of a robot's length and width, so over half of the builder's range started past 18 in (worst 27.3), the Forager card and two bots included.
+
+- **`src/games/biobuzz/legal.ts` is the one rule** (`docs/area/biobuzz.md`, "EVERY STANDARD ROBOT IS A LEGAL SIZE"): R102's 18 x 18 at the start, R105's 18 x 24 with everything out. The coercer, the size dials, the cell maps, the server and lane LEGAL (drawn vertices of 110 robots) all use it. **Stored robots that were over load trimmed.** Forager is 14 in long now, not 15.
+- **R105's budget had left out** side rollers past the reach, a lowered FLOWER ramp and the Box Tube's claw. All three count.
+- **The front and back double turret over one intake survives at exactly 15 in long**, the POLLEN head opposite the intake. The coercer swaps the heads to keep it. Front and back over TWO intakes fits no legal size, so it becomes the diagonal.
+- **Not enforced: R503, 8 motors and 8 servos.** A build does not say how many it has. By eye, a swerve with a double turret, two folding intakes and a Box Tube would need more than 8 servos.
+- No old-replay gate, on the owner's word: every pin whose robot was trimmed was re-recorded. The 3D solo golden and the unchanged robots did not move.
+- Still open from before: see the section below (CLA signatures before production, Zenith on hold, Instagram on hold).
+
+# HANDOFF: 2026-12-28c (all six open PRs reviewed and in; ranked decay; `SIM_PATCH` 25; migration 0066)
+
+**State: `SIM_PATCH` 25 and migration 0066 are SERVER changes (server first, then the site).** The owner asked for every PR to be reviewed and merged without trusting it, then said "You make the decisions". Each claim was checked again.
+
+- ⚠️ **BEFORE PRODUCTION: featurescript (137, 138) and johnlaur (132) must sign the CLA**, or their changes come out. The list is in `CONTRIBUTORS.md`.
+- **AprilTag stickers** (PR 132): size, spacing and row off manual Fig 9-15, checked against FIRST's printable art and the FTC SDK. Added the coloured strip, the IDs and the names SCORING / AUDIENCE.
+- **A brief push of the opponent's NECTAR is free** (PR 138, `bbPlow`, `docs/area/biobuzz.md`). 3 s of pushing is a WARNING; the YELLOW needs 3 s more, a second time, or a delivery to your own side. A robot rammed into one is never billed. The 3 s and 140 in/s are ours, not the manual's.
+- **Ranked decay** (PR 137, `src/rankedDecay.ts`, `docs/area/accounts.md`): BIOBUZZ 1v1 only, the leaderboard number only. Meant to start with Act 3's fresh board, because its author is in the ranking it changes. Emptying `DECAY_BOARDS` stops new decay state. Its patch note (`docs/releases/2026-12-26-ranked-decay.md`) goes out with that release, not before.
+- **Importer box select and part colours** (PRs 130, 131, reworked): `docs/area/robot-import.md`. The "Mark parts as" palette, Lock and multi-row Delete were left out, reasons there.
+- **`docs/mobile-ui-guidelines.md`** (PR 135): what is built, three open items, and the research.
+
+# HANDOFF: 2026-12-28b (turrets over an intake stand on posts; Fixed or Folding intake; `SIM_PATCH` 24)
+
+**State: `SIM_PATCH` 24 is a SERVER change (server first, then the site).** Rules in `docs/area/biobuzz.md` (search "STANDS ON POSTS" and "NOT EVERY INTAKE MOVES").
+
+- **A turret 1.4 in or more out over an intake stands on a full-width plate on two posts** (`bbPlatePosts`), after Droid Force 23849. It was a narrow shelf with nothing under it. Such a robot's intakes are bolted on, because the posts stand where a stage would swing.
+- **An intake is Fixed or Folding** (`bbIntakeFolds`): Fixed where the robot fits 18 in with it out, else Folding. "Intake arm" in the builder changes it where both fit. A Fixed intake never folds, lifts or floats.
+- **Side rollers** have a longer bracket, back under the intake's arm.
+- **Recorded results:** with every intake made to fold, all the old values came back. Only 3D ones moved.
+- **Known:** an alpha tab still open from before this build drops a saved "Intake arm" pick if it saves settings.
+
+# HANDOFF: 2026-12-28 (2D folds for the start; early ramp taps count; speed check; `SIM_PATCH` 23)
+
+**State: `SIM_PATCH` 23 is a SERVER change (server first, then the site).** Rules in `docs/area/biobuzz.md` (search "2D HAS THE FOLD").
+
+- **2D robots start folded,** as in 3D, and are seated on the folded footprint. The intake comes down 0.35 s in, once it has room; a side robot's two intakes wait for each other. 2D has no lift on a full hopper, because from above it changes nothing.
+- **A ramp or NECTAR bar tap before the intake is down counts,** in 2D and 3D. A second tap takes it back.
+- **The step3d p95 check** failed on `main` too: it timed the first match in a new process. It now runs that match once untimed, with the same 1.5 ms limit. `squareUpPair` also skips robots that are too far apart to touch, with bit-identical results.
+- **Recorded results:** with the intakes held down every old 2D pin returns bit for bit; with the scene's early ramp tap taken out the 3D one does. A staged 2D test scene uses `intakeDown`.
+
+# HANDOFF: 2026-12-27 (BIOBUZZ shooters redrawn; double turrets fit; folded starts; `SIM_PATCH` 22)
+
+**State: `SIM_PATCH` 22 is a SERVER change (server first, then the site).** Rules in `docs/area/biobuzz.md` (THE SHOOTER HEADS, and search `SIM_PATCH` 22).
+
+- **Shooters** (owner: "The design choices fundamentally dont make sense"). Backspin and no spin have low one-piece plates with few large pockets, so the hood stands clear. Topspin's wheel stands still, high in two plates; only the last of its guide moves, and its shots leave from that wheel (`bbTopMuzzle`, 50 to 80 degrees).
+- **One turret or fixed shooter for POLLEN and NECTAR** is the NECTAR-size head (`bbHeadSize`), its hood lined with foam (`linerParts`), and weighs 3 lb more (`BB_MASS_TWO_SIZE`).
+- **Double turrets have a lip** over an intake, like a single. Front and back over one intake from 15.5 in long, side by side from 16 in wide, over two intakes from 13.5 in long.
+- **Before the match the intake and the FLOWER ramp stand folded over the chassis** (0.25 to 1.25 in past it on most builds; it was 3 to 5 with a ramp). A ramp button held at the start counts once the intake is down, 0.35 s in.
+- **The text under the builder's maps is gone**, and so is the rest of the filler in the robot screens.
+- **Not done:** ITKAN's Launchpad videos could not be played from the cloud session; the foam-lined hood is our own design from stills.
+
+# HANDOFF: 2026-12-27 (DSIM physics in Zenith: plan only, ON HOLD)
+
+**State: nothing built, nothing merged. The owner is still changing DSIM and said to plan only; start on their word.** The licence stays PolyForm Noncommercial. CLA Assistant is being connected by the owner (`CLA.md`, `.github/cla-metadata.json`); once it is, point `CONTRIBUTING.md` at https://cla-assistant.io/genius0412/dsim.
+
+- **The rule (owner):** DSIM physics shows in Zenith only when DSIM opened it. Normal Zenith has none of it. So Zenith branch `dohun/dsim-physics` must NOT merge as it is: it bundles the package and offers it to everyone except DSIM's window.
+- **The plan:** DSIM runs the physics and Zenith shows the result. DSIM starts `packages/biobuzz-physics/src/worker.ts` in its own worker and passes the package's worker messages (`messages.ts`) over `zenith-host/1`, as a new optional message pair offered by a `capabilities` flag. `HOST_BUILD` goes to 3; Zenith's `minBuild` stays 2, so either side can deploy first and falls back to today's Simulate in DSIM.
+- **DSIM side:** accept only `runAuto` and cancel, size-check the text, and always drive the player's live build (`liveSettings`), never a robot Zenith names.
+- **Zenith side:** keep the field layers, timeline, report and live re-run; drop the vendored package, its licence files, the robot picker and the desktop changes; turn `dsimOffered` round to need DSIM's window with the flag.
+- **Checks:** a host-mode browser test with a stand-in DSIM, `scripts/zenith-e2e.mjs` with both real apps, and a test that a normal Zenith build has no DSIM physics files or controls.
+
+# HANDOFF: 2026-12-26 (phones: the whole app is sideways)
+
+**State: on `feat/phone-sideways`, PR into alpha. CLIENT ONLY, no server deploy.** The owner approved the mockups ("Build everything until done"). Rules in `docs/area/ui.md`, "PHONES AND TABLETS". It replaces the upright menus of the section below.
+
+- **Sideways everywhere,** phones and tablets. Exceptions: a phone's Wrapped is held upright (owner), and pages opened from a browser or an email work both ways.
+- **One lobby** (`PhoneLobby.tsx`) is Home and Play together; `/modes` is where a mode is picked. Play starts the last mode used. The bottom bar is gone.
+- **Solo during a ranked search** works on phones: the panel's "Play solo while you wait" goes to the lobby, the search keeps running, and a found match takes over.
+- **Touch buttons can be hidden,** sized and made see-through (`MobileLayoutEditor.tsx`). A hidden one stays in the match menu. New phones start on Simple, everybody else keeps what they have.
+- **Fouls take one line** in the event log on every device, and repeats count up (`src/toastFeed.ts`).
+- **The alpha access banner** is on Home only.
+- **Every page has a sideways layout:** settings, builder, records, profile, sign-in (one field at a time), setup (four steps), rooms, friends, replays. `PhonePage.tsx` is the frame.
+- **From the owner's own iPhone:** a drawn controller and real camera pictures in first-time setup, Back on every phone page is Home (Modes, other players and replays too), setup asks field-centric or robot-centric, every tab and strip on a phone has the side tabs' look (`phone.css`), About is two cards, and Graphics' tiles line up. The strip at the top right of Profile is taken to be Safari painting a card's shadow in the next column (`.ph-cols`); it does not reproduce in Chromium, so look at it on the phone.
+- **Only Safari on iPhone and iPad** (owner): any other browser gets "Open DSIM in Safari", and Safari's steps name ••• and View More. A tester had played inside the Google app's browser: the closed alpha showed its sign-in before the save screen, and the sign-in's exception lasted the whole visit. Both fixed. **Not checked on a real iPhone:** the Open in Safari link in the Google app and Chrome (Apple does not document it; Copy link is the way round) and the wording of Safari's own menus.
+- **Checked** in an emulated iPhone at 932x430, 844x390, 667x375 and 568x320, with a stand-in game server for the queue and a stand-in API for signed-in pages. Desktop, tablet and a small desktop window looked at too.
+- **Not checked:** a real phone or tablet, the iOS keyboard, autofill and Google sign-in, a real online match, 3D on a real phone.
+- **The blurred top of the screen** (a player's iPhone screenshot) is most likely iOS's own blur under the clock in saved apps, which Apple says 27.3 tones down. Sideways has no clock. `.ph-topfill` covers it on the turn screen, unconfirmed.
+- **Known:** on the smallest phones (568x320) the extra buttons lie over the field's edge, and a notice can cover part of the robot in the lobby.
+- **Next:** the owner tries it on a real iPhone; PR 135 (mobile UI guidelines) proposes the same direction and should be read against this.
+
+# HANDOFF: 2026-12-26 (phones and tablets: every main phone page is built)
+
+**Merged into alpha (PR 134), not released to the main site. CLIENT ONLY.** The owner has seen every page up to Profile; the last five were built together and wait for their word. Rules in `docs/area/ui.md`, "PHONES AND TABLETS".
+
+- **Owner approved every main page from mockups** (Home, Play, Configure, Controls, builder, records, profile, room, results, matchmaking, match, first-time setup, sign-in). All are built.
+- **Built:** a phone or tablet browser must save DSIM to the home screen first; matches ask to be held sideways, a phone's menus upright; no pinch zoom on a touch device.
+- **Phone Play:** its own layout of the same parts (`if (phone)` in `ModeSelect.tsx`), 12px from everything, no scrolling from 568x320 up. BIOBUZZ is 3D on every phone now. New robot and Import are not on it; they belong to the phone builder.
+- **Phone Home:** the approved layout (`if (phone)` in `HomeMenu.tsx`), with the bottom bar (`PhoneTabs`) that every phone menu page uses. Tablets keep the desktop Home.
+- **Phone Configure:** a list and a page per entry (`PhoneConfigure.tsx`). New setting, on phones only: which thumb drives (`mobileLayout.rightDrive`), which mirrors the whole pad. Button size had no control before.
+- **Phone robot builder:** `PhoneBuilder.tsx`, on Play's stage, six tabs. `Menu` draws each row once and both pages use it; the desktop page's markup is byte for byte what it was (12 builds compared). Drive it starts Free drive. Not checked: an imported robot on it, whose tabs are Presets, Robot, Look.
+- **Phone Records:** the `phone` branch of `Records.tsx` over the desktop's own tabs; histories are one-line rows (`PhoneRows.tsx`). Desktop and tablet markup compared with the commit before: identical. Not checked: LAN rows, a real account.
+- **Phone Profile:** a player's page as approved, plus Appearance and Account in the same style (no picture of those was approved, so the owner should look). Not checked: a real account.
+- **The last five (room, results, ranked, first-time setup, sign-in):** `PhoneRoom.tsx`, `PhoneSetup.tsx`, and phone branches in `Matchmaking`, `AuthPanel`, `QueueBar` and the reset and verify pages. Play's Setup, Browse rooms and New room popups got a finger's size too. A new phone starts on Field drive (the setup calls it the easiest). The room was tried on a local game server with bots; the ready-up window only with made-up players. Not checked: a real ranked match, a second person in a room, a real sign-in, the full builder opened from inside a room.
+- **Owner's changes to the five (same day):** the game cards are real match pictures; drive styles read Field-centric and Robot-centric; setup offers Driver perspective in BIOBUZZ where it offered Follow robot, and Configure has all three (`matchView.ts`; the 2D games keep Follow robot, they have no driver view). The ready-up window shows your alliance first, two cards side by side, and the turn screen names your side and partner.
+- **Sideways match, phone and tablet:** the approved layouts (`touchStage`, `packTouchControls`, `.ph-match` / `.tb-match`). A phone keeps Reset and Leave behind one menu button. Match view (whole field or follow the robot) is a setting under Controls, in all three games; the 2D/3D button is gone and the performance read-out is off on touch until turned on.
+- **Checked** in hidden windows imitating an iPhone and an iPad: both screens, turning mid-match and back, a finished match's results both ways up, leaving the privacy page. Desktop is unchanged.
+- **Not checked:** a real phone. Before release: Google sign-in from the saved iPhone app, and Android's install box and self-turning.
+- **Red on this Windows PC, not from this branch:** `importer fold: parts deployed at both ends are two folds` in `npm test` (importer code is identical to alpha), and `bundleaudit` asks to lower `autos` only because Zenith is not installed.
+- **Wrapped as a story, and the phone friends list** (approved from mockups, same day): `story` in `Wrapped.tsx`, the ring on phone Home, `PhoneFriends.tsx`, and Friends beside Back on sideways Play. Tablets and desktop keep theirs. Tried at 390x844, 375x667, 320x568 and 844x390, and in a room on a local server with a pretend account. **Not checked:** a real phone's share sheet, sound, or a real friend.
+- **Match fixes (same day):** a watcher has no sticks; the sticks let go on the turn screen and on leaving the app; a solo match waits under the turn screen and goes on when turned back. Rules in `docs/area/ui.md`.
+- **Phone replays (same day):** upright, the score, field, playback and fouls on one page; sideways, a video player whose controls hide after 3 s (owner's pick A). One stage for both, so turning keeps the place. `ReplayView` is a lazy chunk now (main −16 KB gz). Seeking goes from saved points now (`ReplayPlayer.seekTo`), desktop included: a rewind that took up to 4 s is a fraction of one.
+- **Controllers and the save screen (same day):** the touch controls go while a controller is connected; phones have a Controller page under Configure; the save screen has Home's Discord, Instagram and GitHub links (`SocialLinks.tsx`). **Not checked:** a real controller on a real phone. Phone menus stay upright with a clip-on controller too (owner, 2026-12-26).
+- **From the owner's own iPhone (same day):** the last-ten clock blinks by colour, not opacity (old digits stayed on screen; confirmed fixed). An 8BitDo pad works. It once kept driving for the first seconds of a DECODE match: Safari sends pad updates only to a page with focus, so the field takes focus when a match card closes (`focusField`) and a held stick lets go on blur (`GamepadInput.letGo`). It stuck once more right after that went in, then never over several fresh starts; the cause was never caught on a recording, so look here first if it returns.
+- **Alpha merged in (2026-12-26):** the results screen on phones is alpha's new one (`results.css`); the phone sheet approved here styled the screen it replaced and is gone. The winter string of lights is off on phone menu pages.
+- **Results on a sideways phone (2026-12-26, after the merge):** the last score lines sat under the foot and nothing said so. They stand closer now, so all show at once from 667x375 up; what is still under the foot fades there (`rv-more`), on every screen. `resultsaudit` fails if a sideways phone hides a score line. The audit runs share one Vite cache: never run two at once. Not checked on a real phone.
+- **Next:** the owner's word on these; LAN and the importer on phones need a ruling.
+
+# HANDOFF: 2026-12-26 (the 3D intake folds and lifts for real)
+
+**State: on `alpha`, live on the alpha server and site.** Rules in `docs/area/biobuzz.md`, "THE FOLD AND THE LIFT ARE SOLID IN 3D".
+
+- **Build rules** (`SIM_PATCH` 21, `src/games/biobuzz/deck.ts`, not gated): every turret, dumper, fixed shooter and Box Tube stands whole on its deck. Launch points moved by up to 5 in, saved robots load as the nearest build that fits, and the next patch is 22.
+- **Speed limits on a slow machine:** the PERF lane's bot-driven 2v2 step (1.5 ms) reads 1.55 to 1.7 ms on the current cloud machine, on this build and the one before alike. Compare against the base there before treating it as a regression.
+- **What changed:** in 3D a standard robot starts with its intake folded and solid only where it is, comes down when there is room, rises when the hopper has been full half a second, and collects nothing until it is down. 2D and imports are as they were.
+- **Not gated, by the owner's decision:** an older BIOBUZZ 3D replay plays under the new rule and differs, with no drift warning. 
+- **Starts:** a robot with its mouth at the wall starts up to about 2.5 in closer. A saved pose stays legal.
+- **LEAVE:** a side-roller robot with its back mouth at the wall used to leave for free. It has to drive off now.
+- **Known:** a lifted robot pressed on a HIVE foot bar stands 3 in further in, so strafing there meets the leg.
+- **Not checked:** a live match in a browser, `test:ai`, the feel on a real GPU.
+
+# HANDOFF: 2026-12-26 (faster tests, robots, results screen, sandbox limits, Zenith)
+
+**State: on `alpha`, green. The alpha server runs `dsim-alpha:3bdce344` (`SIM_PATCH` 21).** Nothing on `main`. The production release waits for the owner's go-ahead and start time.
+
+- **Alpha's site** did not build from 36aa16fb to 505a7614 because `ZENITH_VENDOR_TOKEN` had expired. The owner replaced it on 2026-12-26 and 505a7614 built. Not confirmed: that Vercel's Production scope has the new one too, which the release needs. `docs/deploy.md`.
+- **`npm run test:changed`** runs only smoke blocks and BIOBUZZ lanes whose inputs changed since they last passed. Inputs are observed (import graph plus every file read), not a path map: many blocks read `src/ui`, `server` and `fly.toml` as text, so skipping the sim suite after a UI change could miss real failures. Rules and the known limit are in the header of `scripts/testcache.mjs`. Store: `dsim-test-cache.json` in git's common directory; deleting it is safe.
+- **`npm test`** still runs everything. RENDER had grown from 1 s to about 2 minutes behind a stale cost table; it is three lanes now (RENDER, OVERLAP, CLEARANCE) and both cost tables are re-measured.
+- **Windows checkouts:** two source checks (the 2D wheels, "parts deployed at both ends") failed on CRLF alone and now normalise line endings.
+- **Robots:** panels cover the CHASSIS only and nothing inside it is modelled. The shooters and intake are pocketed aluminium: the owner asked for that back after one round without it. High draws them in `scene/renderKitShooter.ts` and `renderKitIntake.ts`, Low and Medium in `renderHeads.ts` and `renderShotHeads.ts`, so a change to a head goes in both. Two flywheel motors on a single launcher, one per head on a double. Both intake stages lift. High caps are 40,000 triangles, 47,500 with two turrets.
+- **Robots' plates:** the pocketed aluminium side plates are back as every robot's outside, in front of the closed body (`scene/renderPlates.ts`; `docs/area/biobuzz.md`, THE PLATES). Drawing only, every tier. The scene chunk has 0.04 KB left under its 250 KB ceiling, so anything added to it must move something out first, and front-and-back intakes with the ramp or side rollers are over 40,000 triangles on High (they were before too; no check pins them).
+- **Intake:** a full hopper lifts it whole and level, both stages by the same 1.5 in (`stagePose`'s `full`). Solid too since the section above.
+- **Winter decor** (`src/winter.ts`): on by itself in December and January, else as the device chose (`decodesim.winter`). The site is `src/ui/Winter.tsx` and `winter.css`, the 3D venues `scene/renderWinter.ts`, the 2D boards `src/render/winterBackdrop.ts`; one switch for all of it. The audit drivers store it off; `DSIM_WINTER=on` measures it. ⚠️ Playwright hides scroll bars, so a decoration past the edge of a scrolling column looks fine in a screenshot and grows a bar for players: launch with `ignoreDefaultArgs: ['--hide-scrollbars']` and compare `scrollWidth`.
+- **Zenith files on Production (Vercel):** set `ZENITH_VENDOR_REPO`, `ZENITH_VENDOR_REF` and the token there before the release; today's `main` uses none of them, so its deploys do not test the token.
+- **Wheels:** `scene/renderWheels.ts`, from goBILDA's 104 mm GripForce mecanum.
+- **Results:** the reveal and the results are ONE dark screen that stays until the player leaves. `ResultsHost.tsx` (main) mounts the lazy `Results.tsx`; `revealPlay.ts` animates into the layout in `results.css`; timings in `revealPlan.ts`. No overshoot anywhere. Penalties are always a line. Everything leans 7 degrees about one line, which keeps the figure-to-edge gap constant. `resultsaudit` takes 4 minutes and checks all of that.
+- **Report forms** are popups (`ReportPopup.tsx`) and do not close on a click beside them.
+- **Sandbox limits** are their own table, `src/sim/sandboxLimits.ts`. 42 lb is OUR balance cap for standard robots, not a rule: FTC has no weight limit (R104).
+- **Zenith:** DSIM physics runs in the Zenith editor on `dohun/dsim-physics` of Horizon-36596/zenith-dev (b527965), no pull request yet. The owner approved the licence permission; he has been asked to read `vendor/dsim-physics/PERMISSION.md` and to say yes to the pull request. `robotFromZenith` now builds a sandbox robot, so it has the file's own acceleration, turn rate and launch pace (`shotIntervalS`).
+- **A robot spinning round flush against a HIVE leg wedges on it.** Every robot does, standard ones too; it is geometry.
+- **Not checked:** a live ranked, room or LAN match ending on the new results screen, its sound, a real phone, Safari, the feel on a real GPU (the cloud browser draws 1 fps), `test:ai`. `npm run test:workers` fails 28 checks in the cloud container on the base commit too.
+- **Shooter heads:** redrawn on every tier (`docs/area/biobuzz.md`, THE SHOOTER HEADS). The hood's servo is gone, so that question is closed: a hood swings on the wheel's shaft on two arms inside the side plates, which have no slot. Drawing only.
+
+# HANDOFF: 2026-12-25 (rooms and Play: bot setup, Setup tabs, click-off, queue shrink)
+
+**State: on `alpha`, committed, not pushed. Bot setup is a SERVER change (new `'botSetup'` cap, no migration, no `SIM_PATCH`); until the game server is deployed the bot card stays as it was.** The rest is client only. Rules in `docs/area/ui.md` and `docs/area/netcode.md`.
+
+- **Owner:** room header alignment, Fix start position opens Match setup, set up a bot, where did spectating go, Find match shrinks into the queue card, click off a popup to close it, one Setup popup with tabs.
+- **Spectating was never removed:** Watch was hidden from the host. The host sees it now; it hands the room to another driver, and is off while there is none.
+- **Bot setup:** difficulty, start position and preload (0 to 4). The bot's robot is drawn at START, so a custom pose is made legal for it then. A replay with a smaller preload is stamped format 7.
+- **Known:** players have no preload setting, only bots. Only the first two robots of an alliance are preloaded, so a third or fourth bot's pick does nothing and the drawer does not say so.
+- **Windows checkouts:** with `core.autocrlf=true` two BIOBUZZ source checks (`buildTurret`, the 2D wheels) fail on line endings alone. Run them from an LF checkout.
+- **Not checked:** the Autonomous tab's real panel (Zenith is not installed on this machine; only its "not included" sentence was seen), and a real signed-in ranked search (the ack was simulated).
+
+# HANDOFF: 2026-12-26 (intake reach, parked robot spin, physics package for Zenith)
+
+**State: green, on `claude/laughing-maxwell-lo57zp` and `alpha`. A SERVER change (`SIM_PATCH` 18); the alpha server runs ab24c524.** Nothing on `main`. The owner wants every finished build on alpha without being asked. Instagram posts and reels are ON HOLD until the owner likes how everything looks. The production release needs their explicit go and a start time.
+
+- **Intake reach** (`SIM_PATCH` 18): the grip starts where a drawn wheel, side roller or ramp lip touches the element (`bbRollerTouches`), not a radius ahead of it. Rules in `docs/area/biobuzz.md`, "THE GRIP STARTS WHERE A DRAWN WHEEL TOUCHES".
+- **Parked robot turning by itself** (3D only): a NECTAR on the ramp deck jammed under the mouth and the grip pushed on it without pushing back. `gripPush`, `mouthSlotZ` and a parked hold in `step3d`. 120 random drives that end parked: 23 drifted, now 0.
+- **Bots** needed a square approach for an element on a wall. Hard solo in 3D averages 223 over 12 seeds (290 on patch 17, 246 before patch 16).
+- **Physics package:** `packages/biobuzz-physics` lets Zenith run an auto in DSIM's physics, imported robots included. `npm run physics:pack`, `physics:test` (90 checks against DSIM's own loop, tick for tick), `physics:browser`. Unpublished. Rules in `docs/area/autos.md`, "The physics package".
+  - An auto is not bit-identical between JS engines: Zenith's follower uses plain `Math` trig. The sim is.
+  - `initPhysics3d` keeps a failed load forever; the package works around it. The lazy `autos` chunk is at 64.12 of 64.20 KB.
+  - **Owner to decide:** its licence (DSIM is PolyForm Noncommercial, Zenith is MIT) and how Zenith gets it.
+- **AUTO lane:** ten checks were red since patch 17, because StarterBot now scores from the spot they used as out of range. The spot moved from 28 in to 18 in.
+- **Not checked:** the feel on a real GPU (the cloud browser draws 1 fps), `test:ai`, a player's own CAD in the package.
+- **Next:** the owner is not yet happy with the looks (shooters, results, loading, start card) and has been asked which ones.
+
+# HANDOFF — 2026-12-25 (results screen, loading screen, start card)
+
+**State: CLIENT ONLY. Merged into `claude/laughing-maxwell-lo57zp`, with the `hoods` branch. The alpha server runs c6d3df4e (deployed 2026-12-26 from the cloud session, image `dsim-alpha:c6d3df4e`) and the `alpha` branch has the same code.** The owner wants every finished build on alpha without being asked (`docs/deploy.md`). No Instagram posts or reels until the owner says the looks are right. Rules in `docs/area/ui.md`: "THE RESULTS SCREEN IS A SCORE SHEET", "A match opens on the loading screen", "THE START CARD".
+
+- **Owner:** the final result screen is ugly, the loading screen shifts, the start match card in solo practice is ugly.
+- **Results:** one themed sheet for every mode. Laid out whole while the field settles, so nothing moves when the score lands. `recordBanner` lost its `practice` argument; the BIOBUZZ row labels are sentence case.
+- **Loading:** one box from first frame to last, up until the HUD is framed, then a fade. The boot screen uses system fonts and waits up to 3 s for the app's two.
+- **Start card:** START MATCH, MENU and RESET are buttons on a desktop too.
+- **Not seen live:** a ranked, record or LAN result was checked on the fixture (`npm run resultsaudit`), not from a server match, and neither was the room's "Other drivers" line.
+
+# HANDOFF — 2026-12-25 (Winter update: sandbox robots, solved fixed shooters, robots redrawn, release kit)
+
+On `claude/laughing-maxwell-lo57zp` and `alpha`. Alpha first ran b0f04d58 (2026-12-25); the section above has what it runs now. It includes the importer session's five commits (Detail changes keep moving-part edits). Nothing on `main`, nothing published. Release planned for 26 December with BIOBUZZ Act 3 · Season 1. Gates on the merged tree: tsc, server:check, build, smokeshard, every BIOBUZZ lane (Zenith's skip), test:mm, test:comp, dbtest, uiaudit, uiindex, docaudit, contrast, siteaudit. Three fail in the cloud container: `perf` (bot 2v2 p95 1.64 ms against 1.5; the build before measured 1.47; run it on a real machine), `test:workers` as written (tsx worker resolution on Node 22.24; bundled with esbuild, 233 pass), `bundleaudit` (two routes UNDER baseline because Zenith is not installed; do not lower them).
+
+- **The merge with `main` is DONE on the branch** (ba53e62e, then alpha's importer commits, c8f935db), so `main` can fast-forward to it. It adds main's 10 x 10 in floor, which alpha did not have; the floor is a SERVER change (the server coerces a robot to it). It also makes a triangle side intake legal (14 in wide or less). Both are drawn and checked now: `bbTubes` for the tubes behind a flank's roller, and `bbBodyLayout` leaves out a feed the drive motors have no room for.
+- **Release kit:** `docs/releases/winter-update.md`, in order: owner decisions, release steps, patch notes for the three games, Discord posts, the public FTC post, Instagram captions. The images and reels are NOT in the repo (it is public and they are large); they were handed to the owner in the session.
+- **Defaults:** Full prediction, no Auto (a stored `'auto'` reads as Full). BIOBUZZ first and Chain Reaction last everywhere (`SEASON_ORDER`). Wrapped closes 15 January 2027, 08:00 UTC, on the page, the entry points and the API.
+- **Fixed shooter:** no turret, and nothing else fixed. The hood and wheel solve for the range. A set hood or wheel is a sandbox setting now; `coercePlayerSpec` takes both off a standard robot. Old replays keep theirs (the fact is on the spec).
+- **One FLOWER ramp:** `rampEdge` on the intake; a two-ended ramp build keeps the front.
+- **Sandbox robots** (`RobotSpec.sandbox`, `src/sim/sandbox.ts`): shot style, hood travel, turret stops, measured numbers, 8 to 42 lb. Same standing as an import (never ranked, a record or an upload), but not behind the importer's channel gate. Ask `isUnrankedSpec`, never one kind alone.
+- **Turret stops:** holding fire (or a BIOBUZZ pass) on a target past a stop turns the chassis. While driving past the HIVE the turn reverses more often than it did with the simpler rule, for about 13% more shots.
+- **Replay format 6** means "an older build cannot play this", NOT "sandbox": a standard BIOBUZZ fixed shooter with no set wheel or a one-ended ramp gets it too. `replayHasSandbox` asks the setups.
+- **A refused robot does not end a match** (`isRobotRefusal`, code `robot_refused`). Before, any `error` in a strategy window read as a cancel and cost the player a dodge.
+- **3D robots, round three (the owner's review: "too low, just cubes, the spin types are wrong").** Drawn again from goBILDA CAD and match footage. All of it is in `docs/area/biobuzz.md`.
+  - **Height is real** (`SIM_PATCH` 17): `heightIn` is 14 to 18, default 16. `bbBodyLift` raises the launcher, its release and its solids; `bbUpperBody` is a solid. Replays from before 17 run on the old low deck through `bbLowDeck`, applied only in `stampReplayRules`.
+  - **Body:** two pocketed plates up to an upper deck, with true-size motors, a Control Hub, a battery and a feed inside (`bbBodyLayout`).
+  - **Intakes** fold inside the cube before the match, drop, float over an element, and lift when full. Drawn from world state; capture did not change. POLLEN has vector wheels at the ends; POLLEN + NECTAR has large gecko wheels.
+  - **Launchers:** wheel low in front is backspin, wheel high behind is topspin, counter rollers are no spin (after 20265). A **deflector** has no wheel, motor or servo above its deck, on the owner's word, and a check holds that. Elements in flight turn by launcher; they used to roll forwards whatever threw them.
+  - **Hoods and the topspin shooter redrawn** (branch `hoods`): every launcher has one surface from the turntable to the lip, and a topspin wheel is in a closed box between two fixed plates, and a deflector's plate meets the element at every angle. Drawing only. Measured by `scripts/smoke-biobuzz/hoods.ts`; a hood under about 45° still has a gap where its sheet leaves the fixed guide.
+  - **`printTint`** colours every printed part: the alliance's, until the player picks a colour.
+  - **Not enforced:** many builds 16 in and longer do not fold inside the 18 in cube (up to about 3 in out, 5 at worst). Making them fit needs a build rule. The five standard robots fit.
+  - **Triangles on High:** cap 60,000 with two turrets, 52,000 for the rest; 144 of 1,080 two-turret builds go over (worst 65,863).
+  - **Scene chunk 246.67 KB of 250:** imported robots, the sandbox heads, the garage preview and small extras load on demand. The bay chunk is High only, so a Low robot must build without it.
+- **BIOBUZZ intake, open at its ends** (`SIM_PATCH` 16): elements no longer meet a side plate at floor height; the roller takes one from the side and carries it in. Walls and robots still meet the arms (3D: `GROUP_POCKET`). `simPatch` 15 steps the old plates and grip. Rules in `docs/area/biobuzz.md`, "THE INTAKE IS OPEN AT ITS ENDS". Imports still have the plates. Bots score about 20% more and park a little less often, taking a TIP instead. Not driven by hand yet: how it feels when a FULL robot strafes into elements (they pass under the bar instead of being pushed along).
+- **`test:ai`:** Hard scores no more than Medium against an idle robot (234 and 241 over 40 seeds; 257 and 244 before), so its two ordering checks are red. Hard still beats Easy 100 to 0 and Medium 18 to 7. Height is not the cause: 14 and 18 in both measure 251.
+- **Known:** at sunset the metal is still a warm cream. Frame times were only measured on a software renderer; try High and Extreme on a real GPU. Not checked: VR, the Discord activity, the desktop shell, `shiftaudit`. Auto-only runs in custom rooms do not reach the Auto board.
+- **Next:** the owner's decisions in the release doc, then alpha → main and the server deploy.
+
+# HANDOFF — 2026-12-24 (The cloud watch: names, misscore claims and reports ruled on by an hourly cloud job)
+
+**State: SERVER CHANGE, no migration. Inert until `WATCH_TOKEN` is set on the server.** Rules in `docs/area/accounts.md`, "THE CLOUD WATCH".
+
+- **Owner:** check for new names, misscore reports and the rest from the cloud, act on everything, email a summary, and be safe against prompt injection.
+- **Shape:** two cloud scheduled tasks. The hourly one reads player text and has no connectors; it rules through `scripts/watch.ts` in a fresh clone of `main`. The twice-daily one emails the owner from `/api/watch/summary`, which holds no player text.
+- **`scripts/watch.ts match <id>`** re-runs a stored replay on this checkout: score, fouls, activity, and a window of positions. It is only evidence when it says `reproduces: true`, so it must run from what production runs.
+- **Off switch:** unset `WATCH_TOKEN`, or pause the tasks at claude.ai/code/routines.
+
+# HANDOFF — 2026-12-24 (name moderation: the gaps the live names came through)
+
+**State: on `alpha` and `main` (49f6fc14), both servers DEPLOYED 2026-12-24 (EST) with the extended word list, both databases swept (production: 15 accounts, 323 record names; a second dry run finds nothing).** Gates: server:check, build, bundleaudit, dbtest, test:mm, test:comp, docaudit, bbshard pass. smokeshard has ONE failure that is also on alpha without this change: `importer fold: parts deployed at both ends are two folds`.
+
+- **What was wrong.** Production's key and word list both work. Names got through because the sign-up token's name was stored unchecked (`ensureProfile`), names from before the list were never looked at again, and spelling variants beat both layers. The list also refused real given names.
+- **Built:** `firstHandle` (sign-up names, fails closed to Player, never an email); matcher readings, lookalikes, masks, digit separators and `-word` exceptions (`server/blocklist.ts`); a hate score of 0.25 refuses (`HATE_REFUSE`); `POST /api/admin/name-sweep` for stored names (dry run by default, audited); stored replays cleaned as read. Rules in `docs/area/accounts.md`.
+- **Gotcha:** `main`'s `fly-deploy.sh` has no `--check` (alpha's has): the flag is passed to `fly deploy`, which fails, and the script then re-applies every satellite's size and restarts them. Never pass it from a main tree until the promotion.
+- **Known:** competition team names are checked when written but not swept; a word with four digits inside it reads as a team number.
+
 # HANDOFF — 2026-12-20 (the importer after two more real team assemblies, a second turret, and a size tolerance)
+
+**2026-12-25, manual moving-parts editing, Phase 4 (a Detail change keeps the player's work), with its fix round.** On alpha. No server, `src/sim`, game sim, version, `MOTION_FINDER` or share-version change.
+- Measured first: body ids are not stable across Detail, Light has fewer bodies and boxes move a little. So the carry is positional (`ui/detailCarry.ts`, `matchBodies`: all pairs by score, the best assignment inside groups of look-alikes, pieces by a scan; then by CAD solid).
+- Every map runs from the read where the player named the thing: each row, removed row, hood, still list and Model list carries `was` (its read, its parked parts, itself as it was there); a removed row or hood with nothing here is parked whole. A -> B -> A with no edit gives the setup back byte for byte (`detailHome`); A -> B -> C equals A -> C for what exists at C but for a few look-alike cases (docs/area/robot-import.md); one row edited at B loses nothing else of A. Links are carried by the parts of the rows they name (`settleLinks`). Device only: `withoutCarry` strips it from every share file and reader.
+- The list as found is a pure function of the geometry and the Model, Drivetrain and Mechanisms steps (`ui/foundSearch.ts`). Tags are worked out in `tidyEdits` (`tagRows`), never carried; a part a live row holds is never in the still list.
+- The exit point Clear puts back is stored with the list as found (robot frame, cleaned on read); Clear on a reopened robot puts it back. A robot saved before the list as found was stored still cannot Clear.
+- Second fix round (2026-12-24): one key for the list as found (`findKey`), one loop for every search that fills it (`seekFound`: edits and build choices made while it runs are kept, a failure leaves Find and Save open); an edited row is its found row plus the player's changes (`CarryWas.mine`), so a row edited at Light takes Full's parts and fields; one canonical form for tags (`tidied` on save and open, Flip off is no Flip); two removed rows sharing a part each restore whole. An edit made while the search ran is marked the player's before the list lands (`ownChanged`); stamped as landed it was put back at the next Detail change.
+- Last round (2026-12-25, on the tree merged with the Winter update): a whole found row moved into a new row keeps its parts across Detail changes; a Detail change that fails leaves the selector on the Detail on screen, says so in one line and can be chosen again; a drivetrain, wheel or mechanism change searches the list as found again by itself (`buildKey`, `foundBehind`), so the wheel rows follow it. Longer random runs found three more, fixed: a part of a removed or emptied row set still by a Detail change, an emptied then removed row back as a live one after two, and Clear keeping the hood where none is found. An imported fixed launcher now solves its hood and wheel for the range (alpha's change, not the importer's). Gates: tsc, server:check, build, bundleaudit, docaudit, uiaudit pass; smokeshard 6,307 with 1 failure (`sim source uses NO engine-defined Math`, `scene/kitChassis.ts` and `kitIntake.ts`), bbshard 6,501 with 10 (`AUTO shoot` and `AUTO headless`): the same 11 fail on alpha cf334bc1 alone. After it (I1, I2 in `docs/area/robot-import.md`): a ramp added on Moving parts was searched for and stored as found, so Clear edits kept a ramp intake; the search and the list now read the intake as chosen before that step (`chosenSpec`). Undo and Redo no longer put back a list from before a search that landed (`settleUndo`); both are steps of the in-flight random test. Gates then: smokeshard 6,311 with the same 1 failure, the others pass, bbshard not run. Then ROUND B (I3 and K1 at Save in the same doc): Save, Export and Test drive wait for a background search, and a search that fails lets go of the wait and leaves the list out of the stored robot; a Detail you come back to is as you left it plus the edits made away, which are written down and run again on the copy (`awayEdits.ts`), any number of trips; the map between two reads no longer names bodies a lighter read left out. The three-level check asserts only what holds for every seed. A row removed at one Detail and offered for Restore there is kept for it at the other. Proven in the editor offscreen on the synthetic robot and two imported ones: Undo of a mecanum to tank change, a trip with an edit away, Save waiting, a failed search, a share file exported and added on a fresh device. Gates: tsc, server:check, build, bundleaudit (`importerui` baseline 91.55 -> 96.34, main unchanged), docaudit, uiaudit pass; smokeshard 6,324 with the same 1 failure; bbshard not run. ROUND C (same doc, I3 and K1 at Save): the note of the other Detail no longer grows with each click (edits are made to the copy at once), the same edits made here and across trips give the same rows, tags and links with launcher switches among them, a robot stored without its list is one from before the list existed (Clear leaves no empty row), and a search that never answers is stopped at a ceiling and counts as failed. Gates: tsc, server:check, build (no probe hook), bundleaudit (`importerui` 98.93 KB, inside its tolerance, no baseline moved), docaudit, uiaudit pass; smokeshard 6,342 with the same 1 failure; bbshard not run. ROUND D (same doc, "Removed stays removed" and "The wait has a ceiling"): a launcher switch no longer rewrites what was removed under another launcher, so the same half of a double turret is removed on coming back (`RemovedRow.under`); and the search ceiling ends only the wait: an answer that comes later still lands if it is the one the robot waits for, Find works after it, and two hung searches each end at their own ceiling. Proven in the editor offscreen on the synthetic robot and an imported turret one; import, Save, reopen and Test drive in 2D and 3D on the synthetic and two imported robots after the scene split. Gates: tsc, server:check, build (no probe hook), docaudit, uiaudit pass; smokeshard 6,355 ALL PASS; bundleaudit passes with no baseline moved, `importerui` 100.32 KB against 96.34, at the edge of its 4 KB tolerance; bbshard not run. ROUND E: a found link to a row the player emptied is to the row its parts are in, after every edit, launcher switch and Detail trip (two of the three places that set such a link did it only for rows with no edit). Random model of the same edits here and across trips, with emptied rows now among them: link differences 74 in 10,000 before, 10 in 80,000 after, none of them this case: 8 are the two cases under "Not covered" in the doc and fail the same way without this change, 2 are the test taking one of two emptied rows of a kind for the other. Known, older: a robot stored without its list can come back from Clear with a link on the wrong row when two rows had swapped all their parts. Proven in the editor offscreen on the synthetic robot. Gates: tsc, server:check, build (no probe hook), docaudit, uiaudit, bundleaudit pass (`importerui` baseline 96.34 -> 100.47, main unchanged); smokeshard 6,359 ALL PASS; bbshard not run. ROUND F (same doc, "One cleaning for a record and its copies"): a robot with half of a double turret removed, switched to a single one, whose rider's part was then deleted, exported a file refused as damaged and lost its removed rows on reopening; the copy kept per launcher choice now goes through the record's own cleaning, on Delete, a Detail change and every edit, a link Restore gives reaches the copy, and an emptied removed row keeps its copy at another Detail. A carried row that is as found again loses its Edited tag at once. Random models with ridden rows removed and linked parts deleted or left out, both share readers asked after every step: 42,000 sequences in flight and 42,000 across trips, 0 refused, 0 rules broken (before: 155 of the sequences in flight). Proven in the editor offscreen on the synthetic double turret: Export, that file on a fresh device, Save and reopen. Known, accepted: (1) the two cases under "Not covered" in the doc (8 link differences in 80,000 sequences), (2) Clear on a robot stored without its list, above. Known, older: deleting the parts of the only turret left keeps its hood until the next edit or Save. Gates: tsc, server:check, build (no probe hook), bundleaudit (no baseline moved), docaudit, uiaudit pass; smokeshard 6,365 ALL PASS; bbshard not run.
+- Undo history is still folded at a Detail change (history entries are not carried).
+- Gates: tsc, server:check, build (no probe hook in `dist`), smokeshard 6,231, bbshard 6,463, bundleaudit (`importerui` baseline 72.88 -> 91.55, main unchanged at 1108.94 KB), docaudit, uiaudit. The seeded smoke test runs searches in flight (edits and build choices before a list lands, answers that fail); 126,000 long sequences of it outside the suite: 0 failures.
+- A room test needs `ROBOT_IMPORT=1` on a local server: imports are closed there by default and the room quietly takes the standard robot.
 
 **2026-12-20, manual moving-parts editing, Phase 3 ("extensive").** On alpha; build and both suites green. No server, `src/sim`, game sim, version, `MOTION_FINDER` or share-version change.
 - Built: a Parts list on every open row, the hood and the exit-point pick (names from the STEP file, filter, In / Out / Hidden, Space or Enter picks through the click path, only visible rows drawn); a row's Name; the hood edited like a row (parts, pin, Tilts from / to, Flip, Reset, Remove); Two points for an axle (`axisLine`, two body ids); the exit point picked on the model (`mech.shooter`; a turret takes the height only); a fold's Moved by animates in 3D. Rules in `docs/area/robot-import.md`, "Names, the parts list, the hood…". Smoke: 'import phase 3:'.
@@ -7,7 +287,7 @@
 - Fix round (review): NAMES FROM THE PLAYER'S FILE STAY ON THE DEVICE. They were in every stored mesh's node names since the importer shipped, so in every share file and every mesh sent to a room. Now: the bake names parts `part_<i>`; `glbNames.ts` makes names generic at the share writer, the room sender, a share file added, and the library read (a record saved before is rewritten the first time it is read). The file's part names are kept on this device only, beside the saved robot's record (`LibraryRobot.partNames`, own key) and in the draft, so a reopened robot lists real names; capped at 80. The robot's name defaults to the file's name; the player sees it and can change it, and it travels like any robot name. Typed row names are cleaned on read; a room carries none. Clear edits puts the exit point back (`FoundMotion.exit`). Parts list: Enter in the filter goes to the list, options say their place and the list's size, names read `dir="auto"`, numbering never collides, a solid read in pieces keeps its name. A failed read logs the error's kind, not its sentence. Smoke: 'import names:' (byte search for a marker in every output). Still printing local console lines with an engine error's text: share file, measure, search; none sends anything.
 - Last fix round (second review): a Save made during an old robot's first read is no longer overwritten (the rewrite puts the clean mesh only if the record and file are unchanged); an old robot keeps its part names in the Parts list (read off its old nodes into the local key on first read, never shared); every node, mesh and material is renamed by index, `uri` dropped, only DSIM's own extensions kept; row names cleaned in the editor and on every setup reader (`rowNames.ts`). Smoke: 'import old record:', 'import names by index:'.
 - Known: a fold's drive moves only the 3D model (2D and the sim footprint stay the start pose); Clear edits puts the exit point back only with a list as found (not on a robot opened again).
-- Next: Phase 4 (edits surviving a Detail change).
+- Next: Phase 4 (the block above).
 
 **2026-12-20, manual moving-parts editing, Phase 2 ("trust").** Build state: see the gate line in the commit. No server, `src/sim`, version, `MOTION_FINDER` or share-version change.
 - Built: each row tagged found, edited or added, with Reset on an edited row; a removed found row is kept (`ImportSetup.removedRows`) and every search lands through `landSearch`, which takes it out again when found; parts taken out of a found row stay still (`notMoving`, passed as `MotionSearch.still`); a folded Removed group with Restore; All settings on every row (Kind, axle or pivot, drive, travel, gearing, rides on) with menus instead of selects; the axle picked on every kind; Flip on a hinge; Isolate (With its carrier); Clear edits with a confirm, one undo step. Rules in `docs/area/robot-import.md`, "Trusting the list". Smoke: 'import moving trust:'.

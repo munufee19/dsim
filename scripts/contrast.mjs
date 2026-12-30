@@ -228,10 +228,6 @@ const themedPairs = (t) => {
     // fills with fixed white ink — identical in both themes, asserted in both anyway
     ['alliance-red chip', '#ffffff', t('--ds-red-chip'), AA],
     ['alliance-blue chip', '#ffffff', t('--ds-blue-chip'), AA],
-    // the results screen's alliance PANEL (a solid fill, not a small chip) — its own
-    // token pair, not the literal above, so a future edit to either has to keep them in sync
-    ['Results .resx-half.red ink', t('--ds-red-chip-ink'), t('--ds-red-chip'), AA],
-    ['Results .resx-half.blue ink', t('--ds-blue-chip-ink'), t('--ds-blue-chip'), AA],
   ];
 };
 
@@ -305,9 +301,6 @@ const hudPairs = (t) => {
     ['HUD .ds-queuechip ink over the field', t('--ds-ink'), panel, AA],
     ['HUD .ds-queuechip live dot (1.4.11)', t('--ds-accent'), panel, NON_TEXT],
 
-    // the results screen's own alliance-half ink pair is asserted with the other
-    // fixed-ink chip pairs, further up in this file (Results .resx-half.{red,blue} ink)
-
     // ON-CANVAS text: fixed, and measured against the two dark grounds it ever meets
     ['canvas countdown on the field', t('--ds-on-field'), FIELD, AA],
     ['canvas .intro-vs on the scrim', t('--ds-on-field-dim'), INTRO_SCRIM, AA],
@@ -350,19 +343,30 @@ const hudPairs = (t) => {
     ['canvas driver label (blue) against its own stroke', LABEL_BLUE, LABEL_STROKE_ON_TILE, AA],
     ['canvas driver label stroke on the light backdrop', LABEL_STROKE_ON_BACKDROP, BACKDROP, AA],
 
-    // the RESULTS SCREEN's own fixed-dark stage (`--ds-stage-bg`) — a broadcast scoreboard,
-    // same non-inverting doctrine as the field above but its own token (see shell.css).
-    ['Results stage title/body text', t('--ds-on-field'), t('--ds-stage-bg'), AA],
-    ['Results stage muted text (eyebrow/category/note)', t('--ds-on-field-dim'), t('--ds-stage-bg'), AA],
-    ['Results stage accent note (saved/recorded)', t('--ds-on-field-accent'), t('--ds-stage-bg'), AA],
-    // the 3D LOADING SCREEN (`.game-loading`, GameView) stands on the same stage
+    // the RESULTS SHEET stands on the page ground: title, eyebrow and notes; its table is a panel
+    ['Results title and total on the page', t('--ds-ink'), t('--ds-bg'), AA],
+    ['Results eyebrow and notes on the page', t('--ds-mut'), t('--ds-bg'), AA],
+    ['Results section heading and zero value on the table', t('--ds-mut'), panel, AA],
+    ['Results Red column heading on the table', t('--ds-red-ink'), panel, AA],
+    ['Results Blue column heading on the table', t('--ds-blue-ink'), panel, AA],
+    // the LOADING SCREEN (`.game-loading`, GameView): the dark stage under the 3D view, and the
+    // themed page under the 2D view (`.flat`)
+    ['.game-loading.flat title', t('--ds-ink'), t('--ds-bg'), AA],
+    ['.game-loading.flat step names / season eyebrow', t('--ds-mut'), t('--ds-bg'), AA],
+    ['.game-loading.flat step "Ready"', t('--ds-accent'), t('--ds-bg'), AA],
     ['.game-loading title', t('--ds-on-field'), t('--ds-stage-bg'), AA],
     ['.game-loading step names / season eyebrow', t('--ds-on-field-dim'), t('--ds-stage-bg'), AA],
     ['.game-loading step "Ready"', t('--ds-on-field-accent'), t('--ds-stage-bg'), AA],
     ['.game-loading-bar track edge (1.4.11)', t('--ds-on-field-dim'), t('--ds-stage-bg'), NON_TEXT],
-    // the WINNER/TIE banner flips the relationship (fixed light fill, dark ink) rather
-    // than reusing the app's inverting --ds-panel/--ds-ink pair
-    ['Results .resx-winbanner ink', t('--ds-stage-bg'), t('--ds-on-field'), AA],
+    // the RESULTS SCREEN (results.css): on-field ink straight on the two alliance panels at their brightest (the
+    // falloff and the shade only darken them) and on the arena under its scrim, whose colour stands in for it.
+    // `npm run resultsaudit` measures the same on the page, the scrim over white included
+    ['Results on the red panel', t('--ds-on-field'), t('--ds-red-chip'), AA],
+    ['Results on the blue panel', t('--ds-on-field'), t('--ds-blue-chip'), AA],
+    ['Results lines on the arena', t('--ds-on-field'), t('--ds-stage-bg'), AA],
+    ['Results dim lines and notes', t('--ds-on-field-dim'), t('--ds-stage-bg'), AA],
+    ['Results YOU tag', t('--ds-stage-bg'), t('--ds-on-field'), AA],
+    ['Results primary action', t('--ds-on-field-accent-ink'), t('--ds-on-field-accent'), AA],
     // the season/act REVEAL (.ann-cinema) stands on the same stage; its keycap is the season's
     // own fill with that fill's ink, and it must read against the stage it sits on (1.4.11)
     ['.ann-cinema-btn (season) ink', t('--ds-gold-ink'), t('--ds-gold'), AA],
@@ -424,11 +428,11 @@ const serverPairs = (t) => {
     // outline is what separates the two, so the outline is checked against both
     ['Stargazer star outline on the award disc (1.4.11)', t('--ds-award-ink'), t('--ds-award'), NON_TEXT],
     ['Stargazer star on its outline (1.4.11)', t('--ds-star'), t('--ds-award-ink'), NON_TEXT],
-    // on the results roster's alliance halves every badge wears an --ds-on-field ring
-    ['Badge ring on the red roster half (1.4.11)', t('--ds-on-field'), t('--ds-red-chip'), NON_TEXT],
-    ['Badge ring on the blue roster half (1.4.11)', t('--ds-on-field'), t('--ds-blue-chip'), NON_TEXT],
-    // .resx-winbanner.gold, the WORLD RECORD banner, is the podium gold
-    ['Results WORLD RECORD banner', t('--ds-podium-ink'), t('--ds-podium-gold'), AA],
+    // on the results screen's panels every badge wears an --ds-on-field ring
+    ['Badge ring on the red results panel (1.4.11)', t('--ds-on-field'), t('--ds-red-chip'), NON_TEXT],
+    ['Badge ring on the blue results panel (1.4.11)', t('--ds-on-field'), t('--ds-blue-chip'), NON_TEXT],
+    // the results screen's panel for a world record
+    ['Results WORLD RECORD panel', t('--ds-podium-ink'), t('--ds-podium-gold'), AA],
     // The AWARD VIOLET (0045). Like gold it does NOT invert, so one pair covers both themes.
     // Its ink is the record ribbon's crown now (the hexagon's rank numeral went with titles,
     // 0049), still held to text contrast so the pair can carry a numeral again.
@@ -515,9 +519,7 @@ const reviewW3Pairs = (t) => {
   const panel = t('--ds-panel');
   const tile = t('--ds-tile');
   return [
-    // focus rings on the results stage: the link buttons ring in on-field on the fixed-dark
-    // stage, the sign-in offer in its own chip ink on the alliance fill (1.4.11)
-    ['Results stage .resx-linkbtn focus ring (1.4.11)', t('--ds-on-field'), t('--ds-stage-bg'), NON_TEXT],
+    // the sign-in offer on the results card rings in its own chip ink on the alliance fill (1.4.11)
     ['Results sign-in focus ring on red (1.4.11)', t('--ds-red-chip-ink'), t('--ds-red-chip'), NON_TEXT],
     ['Results sign-in focus ring on blue (1.4.11)', t('--ds-blue-chip-ink'), t('--ds-blue-chip'), NON_TEXT],
     // the house ring on the controls that fell back to the UA ring (friends, lobby rows, ...)
@@ -636,8 +638,8 @@ const reviewW3HudPairs = (t) => {
     // and glyph are not held to 1.4.11 — an inactive control is exempt, and receding is the point
     ['.mobile-btn.idle label (ghosted fill over the 3D mat)', t('--ds-on-field-dim'), padIdle, AA],
     ['.mobile-btn ring on the 3D mat (1.4.11)', t('--ds-on-field-dim'), TILE3D, NON_TEXT],
-    // DONE is a .game-btn.primary on the themed HUD card (it was a fixed mint pill once)
-    ['.mobile-edit-bar primary (.game-btn.primary)', t('--ds-accent-ink'), t('--ds-accent'), AA],
+    // the button editor's panel (MobileLayoutEditor.tsx)
+    ['.ph-edit-note on the panel', t('--ds-mut'), t('--ds-panel'), AA],
 
     // the live score bar: flat chip fills, children inherit the chip ink at full strength
     ['.score-panel.red .bb-tip / .you-tag', t('--ds-red-chip-ink'), t('--ds-red-chip'), AA],
