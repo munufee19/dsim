@@ -28,6 +28,7 @@
     "test:bb:robot": "tsx scripts/smoke-biobuzz/index.ts --lane robot",
     "test:mm": "tsx scripts/mmsmoke.ts",
     "test:comp": "tsx scripts/compsmoke.ts",
+    "compfuzz": "tsx scripts/compfuzz.ts",
     "test:workers": "tsx scripts/workersmoke.ts",
     "test:ai": "tsx scripts/aismoke.ts",
     "bench:ai": "tsx scripts/aibench.ts",
@@ -47,7 +48,7 @@
     "typecheck:nozenith": "tsc -p tsconfig.nozenith.json",
     "electron": "electron .",
     "desktop:bundle": "esbuild electron/updater-entry.cjs --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/updater.cjs --log-level=warning",
-    "dist": "set ELECTRON=1&& npm run build && npm run server:bundle && npm run desktop:bundle && electron-builder --win",
+    "dist": "node -e \"process.env.ELECTRON='1'; require('child_process').execSync('npm run build', { stdio: 'inherit' })\" && npm run server:bundle && npm run desktop:bundle && electron-builder",
     "dbtest": "tsx scripts/dbtest.ts",
     "sync:alpha": "tsx scripts/sync-alpha-db.ts",
     "adminharness": "tsx scripts/adminharness.ts",
@@ -134,8 +135,8 @@
     "pg": "^8.22.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "tsx": "^4.23.0",
-    "ws": "^8.21.0"
+    "tsx": "^4.23.15",
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.4",

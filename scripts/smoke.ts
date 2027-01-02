@@ -3,6 +3,7 @@
  * opens the gate, and checks scoring math. Run with: npx tsx scripts/smoke.ts
  */
 import { intakeStaysDown } from './smoke-biobuzz/harness';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath, resolve as pathResolve, sep as pathSep } from 'node:path';
@@ -253,6 +254,7 @@ import {
   DEFAULT_BINDINGS,
   VIEW_ACTIONS,
   keyConflict,
+  keyWarning,
   padConflict,
   livePad,
   livePadBinds,
@@ -11207,7 +11209,7 @@ function pushContest(A: Partial<RobotSpec>, B: Partial<RobotSpec>, seconds = 3):
     );
     check(
       'match gone: a join that throws still answers an unseated socket',
-      /void joinRoom\(msg\)\.catch\(\(e\) => \{[\s\S]{0,400}?if \(!room && !closed\) send\(\{ t: 'error'/.test(idx),
+      /void joinRoom\(msg\)\s*\.catch\(\(e\) => \{[\s\S]{0,400}?if \(!room && !closed\) send\(\{ t: 'error'/.test(idx),
     );
 
     // the client half: a staged room that never answers is given up on
@@ -19971,10 +19973,13 @@ const recordDrive: CommandSource = (tick) => {
     /if \(msg\.to === 'watch'\) \{[\s\S]*?if \(r\.spectatorCount\(\) >= MAX_SPECTATORS_CUSTOM\) \{[\s\S]*?return;\s*\}\s*r\.detach\(id, conn \|\| undefined, true\);/.test(idx) &&
       /if \(!r\.canJoin\(\)\) \{[\s\S]*?code: 'room_full'[\s\S]*?return;\s*\}\s*const code = r\.code;\s*r\.detach\(id, conn \|\| undefined, true\);\s*leaveWatching\(\);/.test(idx));
   check('seat: lobby only, and it goes through the same two doors a fresh socket does',
-    /if \(state !== 'lobby' && state !== 'full'\) \{/.test(idx) && /attachSpectator\(\{ t: 'spectate', room: r\.code/.test(idx) && /void joinRoom\(\{ t: 'join', room: code, player/.test(idx));
+    /if \(state !== 'lobby' && state !== 'full'\) \{/.test(idx) && /attachSpectator\(\{ t: 'spectate', room: r\.code/.test(idx) && /enterRoom\(\{ t: 'join', room: code, player/.test(idx));
   check(`seat: a custom room carries ${CUSTOM_ROOM_WATCHERS} watchers, refused with a code the client can read`,
     /if \(isCustomRoom\(r\) && r\.spectatorCount\(\) >= MAX_SPECTATORS_CUSTOM\) \{\s*send\(\{ t: 'error', message: WATCHERS_FULL, code: 'spectators_full' \}\);/.test(idx));
   check('seat: a watcher is named by what it sent, or Guest', /name: coerceName\(msg\.name, 'Guest'\)/.test(idx));
+  check('seat: a join takes its room in the same step it takes its seat, and only if no other frame got there first',
+    /if \(closed \|\| room\) \{\s*abandon\(\);\s*return;\s*\}\s*(?:\/\/.*\s*)*if \(rooms\.get\(code\) !== theRoom\) return joinRoom\(msg\);\s*room = r;\s*room\.add\(client\);/.test(idx) && (idx.match(/\n    room = r;\n/g) ?? []).length === 1,
+    String((idx.match(/\n    room = r;\n/g) ?? []).length));
 }
 
 /** THE RECORDS FEED (`server/recentRecords.ts`): a run's rank is replayed from the board's history. */
@@ -20253,6 +20258,14 @@ const recordDrive: CommandSource = (tick) => {
     sense.includes("if (unit === 'gameh') return !isTouch() || tabletWide();") && sense.includes('return !isTouch();'));
 }
 
+/** a practice run's upload holds the lock the other tabs wait on, so it may not hang for ever */
+{
+  const { readFileSync } = await import('node:fs');
+  const api = readFileSync(new URL('../src/net/api.ts', import.meta.url), 'utf8');
+  const upload = api.slice(api.indexOf('export async function uploadPracticeRun('));
+  check('practice: an upload gives up after a while instead of holding every tab’s', /signal: AbortSignal\.timeout\?\.\(UPLOAD_TIMEOUT_MS\)/.test(upload.slice(0, upload.indexOf('\n}\n'))));
+}
+
 /** DSIM WRAPPED (`src/wrapped.ts`, `src/ui/wrapped/`): which cards a player sees, the helpers the
  *  server fills the year with, and the route that reaches it. */
 {
@@ -20278,6 +20291,14 @@ const recordDrive: CommandSource = (tick) => {
       games.reduce((n, g) => n + g.matches, 0) === d.totals.matches && games.reduce((n, g) => n + g.seconds, 0) === d.totals.seconds &&
         d.rhythm.byMonth.length === 12 && d.rhythm.byHour.length === 24 && d.rhythm.byMonth.reduce((n, x) => n + x, 0) === d.totals.matches);
   }
+  const { winLossText } = await import('../src/playtime');
+  check('ties: a record shows them when there are any, and only then',
+    winLossText({ played: 4, wins: 2, losses: 1 }) === '2–1–1' && winLossText({ played: 3, wins: 2, losses: 1 }) === '2–1' &&
+      F.winLossTie({ matches: 4, wins: 2, losses: 1 }) === '2–1–1' && F.winLossTie(SAMPLE_FULL.ranked) === `${SAMPLE_FULL.ranked.wins}–${SAMPLE_FULL.ranked.losses}`);
+  const { cardView } = await import('../src/ui/wrapped/cards');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const first = renderToStaticMarkup(cardView('title', { ...SAMPLE_SHORT, totals: { ...SAMPLE_SHORT.totals, matches: 0 } }, null, 1).body as Parameters<typeof renderToStaticMarkup>[0]);
+  check('wrapped: a player with no matches is told so on the username’s own line', first.split('wr-user').length === 2 && first.includes(' · Play a match first'), first.slice(-200));
   check('wrapped: the full sample’s rating series is within the 60-point cap and peaks at its stated peak',
     SAMPLE_FULL.ranked.series.length <= 60 && Math.max(...SAMPLE_FULL.ranked.series) === SAMPLE_FULL.ranked.peak?.rating);
 
@@ -27932,7 +27953,7 @@ const dumperSetup = (): RobotSetup => {
   /* ---- the terms gate ------------------------------------------------------ */
   check(
     'terms gate: LEGAL_VERSION is the ISO form of LEGAL_UPDATED',
-    LEGAL_VERSION === '2026-11-28',
+    LEGAL_VERSION === '2026-12-30',
     LEGAL_UPDATED + ' -> ' + LEGAL_VERSION,
   );
   check(
@@ -31619,7 +31640,7 @@ const dumperSetup = (): RobotSetup => {
   );
   check(
     'seat: both doors forward the frame’s token to the room',
-    /r\.reattach\(msg\.clientId, send, sendRaw, backlog, msg\.seatToken, false, coerceCaps\(msg\.caps\)\)/.test(idx) &&
+    /r\.reattach\(msg\.clientId, send, sendRaw, backlog, msg\.seatToken, false, coerceCaps\(msg\.caps\), msg\.lobby === true, visualSourceKey\(`ip:\$\{clientNetwork\(req\)\}`\)\)/.test(idx) &&
       /abandonSlot\(msg\.clientId, msg\.seatToken\)/.test(idx),
   );
   check(
@@ -31754,6 +31775,35 @@ const dumperSetup = (): RobotSetup => {
   );
 }
 
+{
+  check('server: a socket has a limit on what is queued for it',
+    /if \(ws\.bufferedAmount > MAX_SOCKET_BACKLOG\) \{[\s\S]{0,200}?ws\.terminate\(\);/.test(readFileSync('server/index.ts', 'utf8').replace(/\r\n/g, '\n')));
+}
+
+/** A SIGNED-IN SEAT KEEPS ITS ACCOUNT'S NAME: the join door sets it, and a room patch no longer replaces it. */
+{
+  const room = new Room('smoke-name-lock', () => {}, { kind: 'versus' });
+  let players: LobbyPlayer[] = [];
+  const seat = (id: string, alliance: Alliance, userId?: string): void =>
+    room.add({
+      id,
+      send: (m) => void (m.t === 'roster' && (players = m.players)),
+      player: { clientId: id, name: id, teamName: 'T', teamNumber: 1, alliance, startIndex: 0, ready: false, spec: { ...DEFAULT_SPEC }, assists: { ...DEFAULT_ASSISTS } },
+      connected: true,
+      disconnectAt: 0,
+      userId,
+    });
+  seat('account', 'red', 'u-account');
+  seat('guest', 'blue');
+  room.onMessage('account', { t: 'update', patch: { name: 'Somebody', ready: true } });
+  room.onMessage('guest', { t: 'update', patch: { name: 'Visitor' } });
+  await new Promise((r) => setTimeout(r, 80)); // the roster after a patch is coalesced
+  const of = (id: string): LobbyPlayer | undefined => players.find((p) => p.clientId === id);
+  check('⚠️ room: a signed-in player cannot change their name with a room patch', of('account')?.name === 'account', of('account')?.name);
+  check('room: ...the rest of that patch still applies', of('account')?.ready === true);
+  check('room: ...and a guest can still rename in the room', of('guest')?.name === 'Visitor', of('guest')?.name);
+}
+
 /**
  * THE REVIEW'S CLIENT FINDINGS ON THE ROOM SCREENS — each one silent in use, so pinned in source.
  */
@@ -31772,8 +31822,8 @@ const dumperSetup = (): RobotSetup => {
   );
   check(
     'lobby: an in-room refusal is shown in the room, and the next roster clears it',
-    /error: error \|\| null,/.test(lobby) && /\{props\.bar\.error \? `⚠ \$\{props\.bar\.error\}`/.test(readFileSync('src/ui/RoomScreen.tsx', 'utf8')) &&
-      /lobby\.on\('roster', \(list, host, set, ws\) => \{[\s\S]{0,500}?setError\(''\);/.test(lobby),
+    /error: error \|\| robotRefused\?\.msg \|\| null,/.test(lobby) && /\{props\.bar\.error \? `⚠ \$\{props\.bar\.error\}`/.test(readFileSync('src/ui/RoomScreen.tsx', 'utf8')) &&
+      /lobby\.on\('roster', \(list, host, set, ws, kick\) => \{[\s\S]{0,500}?setError\(''\);/.test(lobby),
   );
   check(
     'lobby: the "Trying again" countdown is said only where it runs (the activity)',
@@ -32020,7 +32070,8 @@ const dumperSetup = (): RobotSetup => {
   check('resume: the function is still found (the checks below are anchored on it)', !!resumeFn);
   check(
     '⚠️ resume: its reopen frame carries the group, like join()’s does',
-    !!resumeFn && /caps: CLIENT_CAPS, channel: appChannel\(\), group/.test(resumeFn[0]),
+    // `resume` keeps the group in `back`, and the one join frame a reconnect sends reads it from there
+    !!resumeFn && /this\.back = \{ room, player, config, group \}/.test(resumeFn[0]) && /private async sendJoin[\s\S]*?caps: CLIENT_CAPS, channel: appChannel\(\), group/.test(lc),
   );
   check(
     'resume: and the call site actually passes one',
@@ -32341,6 +32392,56 @@ const dumperSetup = (): RobotSetup => {
     'moderation: the join path still runs it too (the patch path is an addition, not a move)',
     /this\.broadcastRoster\(\);\n\s*this\.moderatePlayerNames\(client\);/.test(room),
   );
+}
+
+/**
+ * ONE NAME CLEANER (`src/sim/cleanName.ts`), at every door that takes a name: nothing invisible, no
+ * character that turns the text around it, at least one visible one, and real names left alone.
+ */
+{
+  const { cleanName } = await import('../src/sim/cleanName');
+  const wrong = (cases: [string, string][]): string =>
+    cases.filter(([a, b]) => cleanName(a) !== b || cleanName(b) !== b).map(([a]) => JSON.stringify(a)).join(' ');
+  const cleaned = wrong([
+    ['\u200b\u200b\u200b', ''], ['\u3164\u3164', ''], ['\u2800\u2800', ''], ['\u200d\u200d', ''], ['\u0301\u0301', ''],
+    ['\u202eevil name', 'evil name'], ['a\nb', 'a b'], ['\u200f\u05e9\u05dc\u05d5\u05dd', '\u05e9\u05dc\u05d5\u05dd'],
+    ['  Ada  Lovelace ', 'Ada Lovelace'], ['a\u00adb', 'ab'], ['x\ud83d', 'x'], ['a \u200b b', 'a b'],
+  ]);
+  check('names: invisible, direction and control characters go, and a name of nothing else is empty', cleaned === '', cleaned);
+  const kept = ['TeamName', 'Équipe 東京', '👨‍👩‍👧 fam', '❤️', 'می‌خواهم', 'عربي ١', 'สมชาย ใจดี', 'न', 'क्षत्रिय', 'क्‍ष', 'Nguyễn Thị Hằng',
+    'Nguyễn'.normalize('NFD'), '🇻🇳 Linh', '🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} Tom', '👩🏾‍🚀 Ada', '👍🏽', '1️⃣ Robot', '🏳️‍🌈'];
+  check('names: emoji, flags and every script are left as typed', wrong(kept.map((k) => [k, k])) === '', wrong(kept.map((k) => [k, k])));
+  const [J, N, VS, TEXT] = ['\u200d', '\u200c', '\ufe0f', '\ufe0e'];
+  const lone = wrong([
+    [`Gra${J}ce`, 'Grace'], [`Gra${N}ce`, 'Grace'], [`Grace${VS}`, 'Grace'], [`Gr${TEXT}ace`, 'Grace'], ['Gra\ufff9c\ufffae\ufffb', 'Grace'], [`Bot 1${VS}`, 'Bot 1'],
+    [`❤${VS}${VS}`, `❤${VS}`], [`❤${VS}${J}`, `❤${VS}`], [`😀${J}Ada`, '😀Ada'], [`${J}ب`, 'ب'], [`ب${N}${N}ب`, `ب${N}ب`],
+  ]);
+  check('names: a joiner or an emoji selector is kept only where it does something', lone === '', lone);
+  const used = [`❤${VS}${J}🔥`, `☎${TEXT}`, `#${VS}\u20e3 one`, `👩🏽${J}⚕${VS}`, `ه${J}`, `न्${N}`, `ന്${N}`, `ᠠ${J}`];
+  check('names: ...and there it is', wrong(used.map((k) => [k, k])) === '', wrong(used.map((k) => [k, k])));
+  const list = parseBlocklist('quaffle, *snitch');
+  check('names: the word list reads a name without the characters nobody sees',
+    [VS, TEXT, J, N, '\u3164', '\ufff9', '\u{e0100}'].every((h) => blocklistHit(list, `qua${h}ffle`) && blocklistHit(list, `a sni${h}tch`)) && !blocklistHit(list, `Ada ❤${VS}`));
+  check('names: the length is measured after cleaning, and a cut never leaves half a character',
+    cleanName('\u200b'.repeat(30) + 'Ada', 24) === 'Ada' && cleanName('a'.repeat(23) + '😀', 24) === 'a'.repeat(23));
+  // the doors a socket has: join, update and watch, with the robot and team names on the spec
+  const blank = sanitizePlayer({ name: '\u200b\u3164', spec: { name: '\u200b', teamName: '\u202e\u200b' } });
+  check('names: a guest, robot or team with nothing visible in its name gets the default',
+    blank.name === 'Driver' && blank.spec.name === DEFAULT_SPEC.name && blank.teamName === '', JSON.stringify([blank.name, blank.spec.name, blank.teamName]));
+  const seat = { ...sanitizePlayer({ name: 'Ada', spec: { name: 'Rover', teamName: 'Team' } }), clientId: 'x' };
+  const patch = sanitizePlayerPatch({ name: '\u202eBob', spec: { name: 'a\nb', teamName: '\u200bNew Team' } }, seat);
+  check('names: ...and a rename in the room is cleaned the same way',
+    patch.name === 'Bob' && patch.spec?.name === 'a b' && patch.teamName === 'New Team', JSON.stringify([patch.name, patch.spec?.name, patch.teamName]));
+  // the doors that need a database and a token, in source
+  const api = readFileSync('server/api.ts', 'utf8').replace(/\r\n/g, '\n');
+  const idx = readFileSync('server/index.ts', 'utf8').replace(/\r\n/g, '\n');
+  const comps = readFileSync('server/competitions.ts', 'utf8').replace(/\r\n/g, '\n');
+  check('names: the account name is cleaned before its length is checked, and a blank one is told why',
+    /cleanName\(handle\) : '';\n\s*if \(!clean && typeof handle === 'string' && handle\.trim\(\)\) \{\n\s*return json\(400, \{ error: 'Other players couldn’t see that name\./.test(api));
+  check('names: so are an admin rename, a signed-in seat, a ranked search and every competition name',
+    /const handle = cleanName\(u\.searchParams\.get\('handle'\) \?\? ''\);/.test(idx) &&
+      /client\.player\.name = coerceName\(p\.handle, client\.player\.name\);/.test(idx) &&
+      /name: coerceName\(prof\?\.handle \|\| u\.handle, queuedPlayer\.name\)/.test(idx) && !/str\(b\.name/.test(comps));
 }
 
 /**
@@ -33337,6 +33438,10 @@ const dumperSetup = (): RobotSetup => {
     '⚠️ stale chunk: the reload guard is once PER BUILD, not once per tab forever',
     /if \(sessionStorage\.getItem\(CHUNK_RELOAD_KEY\) === build\) return;\s*sessionStorage\.setItem\(CHUNK_RELOAD_KEY, build\);/.test(main),
     "a bare '1' never cleared: a long-lived tab reloaded for the first deploy and showed the error page for every one after",
+  );
+  check(
+    'stale chunk: the page reloads only when the site has another build, never because it is offline',
+    /fetch\('\/version\.json[^)]*\)[\s\S]{0,160}if \(!live\.build \|\| live\.build === build\) return;[\s\S]{0,200}location\.reload\(\);/.test(main) && !/preventDefault/.test(main.slice(main.indexOf('vite:preloadError'), main.indexOf('THE SITE STATUS BEFORE'))),
   );
   const aa = rd('src/ui/AdminAnalytics.tsx');
   check(
@@ -34501,6 +34606,146 @@ const dumperSetup = (): RobotSetup => {
     /<Menu settings=\{settings\} onChange=\{onBuilderChange\} standardOnly \/>/.test(ms) && /\{!standardOnly && <RobotKindRow /.test(menu) && /const importRow = importerOn && !standardOnly && \(/.test(menu) && /savedRobots\.map\(\(r, i\) => canLoad\(r\) && \(/.test(menu));
   check('robot refused: ...and a robot leaves the window from one place, after the check that it is a standard one',
     (ms.match(/lobby\.update\(\{ spec/g) ?? []).length === 1 && /const pickSpec = \(spec: RobotSpec\): void => \{\s*if \(isUnrankedSpec\(spec\)\) return;/.test(ms) && /const onBuilderChange = [\s\S]{0,260}?if \(isUnrankedSpec\(next\.spec\)\) return /.test(ms));
+}
+
+/**
+ * A ROBOT THAT DOES NOT FIT IS REFUSED AT THE SERVER'S DOORS (`src/net/fitDoor.ts`), after a few tries at the search the
+ * builder makes in full.
+ */
+{
+  const { admitPlayer, admitCalled, admitPatch, ROBOT_UNFIT } = await import('../src/net/fitDoor');
+  const { isRobotRefusal, ROBOT_REFUSED_CODE } = await import('../src/net/unranked');
+  const { SANDBOX_CAP } = await import('../src/net/sandbox');
+  const { BB_DEFAULT_SPEC } = await import('../src/games/biobuzz/robotConfig');
+  const { BB_PRESET_LIST } = await import('../src/games/biobuzz/presets');
+  const { decodeClientMsg } = await import('../src/net/protocol');
+  // (each its own height, so an answer the search keeps for one is never another's)
+  const odd = (heightIn: number): RobotSpec => ({
+    ...BB_DEFAULT_SPEC, name: `Odd ${heightIn}`, length: 8, width: 8, heightIn, intakeMount: 'frontback',
+    bbMech: { launcher: { kind: 'twinturret', mount: 'frontleft', mount2: 'back', hoodDeg: 75 }, lift: { kind: 'vslide', mount: 'frontright' }, intake: { kind: 'siderollers' } } as RobotSpec['bbMech'],
+  });
+  const J = (x: unknown): string => JSON.stringify(x);
+
+  const cards0 = BB_PRESET_LIST.map((p) => sanitizePlayer({ spec: p }, 'biobuzz').spec);
+  // a page from before the size rules (production's, until it is refreshed) sends robots nobody has fitted
+  {
+    const unfitted = (heightIn: number): RobotSpec => ({
+      ...BB_DEFAULT_SPEC, length: 18, width: 18, heightIn, intakeMount: 'front',
+      bbMech: { launcher: { kind: 'turret', mount: 'front', hoodDeg: 70 }, lift: { kind: 'vslide', mount: 'left' }, intake: { kind: 'sweeper' } } as RobotSpec['bbMech'],
+    });
+    const real = performance.now;
+    try {
+      let t = real.call(performance) + 1e7; // (long after any search another check made)
+      performance.now = () => (t += 50);
+      const first = admitPlayer({ name: 'a', spec: unfitted(14) }, 'biobuzz');
+      const next = admitPlayer({ name: 'a', spec: unfitted(15) }, 'biobuzz');
+      const fine = admitPlayer({ name: 'a', spec: cards0[0] }, 'biobuzz');
+      t += 1e6;
+      const later = admitPlayer({ name: 'a', spec: unfitted(15) }, 'biobuzz');
+      check('⚠️ robot doors: a robot saved before the size rules is let in as the nearest one that fits, and not many at once',
+        J(first?.spec) === J(sanitizePlayer({ spec: unfitted(14) }, 'biobuzz').spec) && next === null && !!fine && !!later, J([!!first, !!next, !!fine, !!later]));
+    } finally {
+      performance.now = real;
+    }
+  }
+  check('robot doors: a robot that does not fit is refused at the join and queue doors, and asking again changes nothing',
+    admitPlayer({ name: 'a', spec: odd(14) }, 'biobuzz') === null && admitPlayer({ name: 'a', spec: odd(14) }, 'biobuzz') === null);
+  // an uploaded replay is never refused over its robot: kept as recorded, and fitted by whoever plays it
+  {
+    // the robots an older build could save, in the shapes its coercer left them: any launcher, mount and size
+    const { coerceSetup } = await import('../src/sim/spawn');
+    const { BB_MOUNT_POSITIONS } = await import('../src/games/biobuzz/mounts');
+    const pick = <T>(a: readonly T[], i: number): T => a[i % a.length];
+    const old = (i: number): RobotSpec => ({
+      ...BB_DEFAULT_SPEC, name: `Old ${i}`, length: 12 + ((i * 7) % 11) / 2, width: 12 + ((i * 5) % 11) / 2, heightIn: 14 + (i % 5), massLb: 18 + (i % 20), ballStorage: 1 + (i % 8),
+      intake: pick(['sloped', 'vector', 'triangle'] as const, i), intakeMount: pick(['front', 'back', 'side', 'frontback'] as const, i >> 1),
+      bbMech: { launcher: { kind: 'twinturret', mount: pick(BB_MOUNT_POSITIONS, i), mount2: pick(BB_MOUNT_POSITIONS, i * 4 + 3), hoodDeg: 70 }, lift: { kind: 'vslide', mount: pick(BB_MOUNT_POSITIONS, i * 2 + 1) }, intake: { kind: pick(['sweeper', 'siderollers', 'ramp'] as const, i) } } as RobotSpec['bbMech'],
+    });
+    const setup = (spec: RobotSpec): RobotSetup => ({ id: 0, alliance: 'red', startIndex: 0, spec, assists: DEFAULT_ASSISTS });
+    const up = (spec: RobotSpec) => sanitizeReplay({ format: 2, balanceVersion: 1, sim: 2, patch: 8, game: 'biobuzz', mode: 'match', seed: 1, ticks: 60, tracks: {}, setups: [setup(spec)] });
+    const robots = Array.from({ length: 800 }, (_, i) => old(i));
+    const stored = robots.map(up);
+    check('robot doors: an uploaded replay is kept, however long its robot takes to fit', stored.every(Boolean) && up(odd(15)) !== null, String(stored.filter((r) => !r).length));
+    const played = (spec: RobotSpec): string => J(coerceSetup(setup(spec), 'biobuzz').spec);
+    const wrong = [...robots.slice(0, 40), odd(15), BB_DEFAULT_SPEC, ...cards0].filter((s) => played(up(s)!.setups[0].spec) !== played({ ...s, name: up(s)!.setups[0].spec.name }));
+    check('robot doors: ...and plays back as the robot it would have been without the upload', wrong.length === 0, J(wrong.slice(0, 2)));
+    check('robot doors: ...with numbers no robot has cut to size', (() => {
+      const s = up({ ...odd(15), length: 1e9, width: -4, massLb: 1e300, ballStorage: Infinity })!.setups[0].spec;
+      return [s.length, s.width, s.massLb, s.ballStorage!].every((n) => n >= 0 && n <= 150);
+    })());
+  }
+  check('robot doors: no robot sent is the game’s own, never a refusal', [undefined, null, {}, { spec: null }].every((raw) => admitPlayer(raw, 'biobuzz')?.spec.bbMech));
+
+  // everything a current client sends has been fitted already, and is taken as it always was
+  const cards = cards0;
+  const seat = { ...sanitizePlayer({ spec: BB_DEFAULT_SPEC }, 'biobuzz'), clientId: 'x' };
+  check('robot doors: a fitted robot is the same robot through them',
+    cards.length > 10 && cards.every((spec) => J(admitPlayer({ spec }, 'biobuzz')?.spec) === J(spec) && J(admitPatch({ spec }, seat, 'biobuzz')) === J(sanitizePlayerPatch({ spec }, seat, 'biobuzz'))));
+
+  // a driver called to a match: in full once, and that answer for any later one
+  const fitted = new Map<string, RobotSpec>();
+  const first = admitCalled({ name: 'a', spec: odd(16) }, 'biobuzz', fitted, 'u-a');
+  const second = admitCalled({ name: 'a', spec: odd(17), ready: true }, 'biobuzz', fitted, 'u-a');
+  check('robot doors: a driver called to a match gets the nearest robot that fits, and any later odd one is answered with it',
+    J(first.spec) === J(sanitizePlayer({ spec: odd(16) }, 'biobuzz').spec) && second.spec === first.spec && second.teamName === first.teamName && second.ready && fitted.size === 1);
+
+  // in the room: the seat keeps its robot, and the rest of the message still applies
+  const seated = (staged: boolean, caps: string[]) => {
+    const got: ServerMsg[] = [];
+    const room = new Room(staged ? 'iad-doors' : 'doors1', () => {}, { kind: 'versus', game: 'biobuzz' });
+    if (staged) {
+      room.applyPending({
+        code: 'iad-doors', hostRegion: 'iad', mode: '1v1', seed: 9, ranked: true, game: 'biobuzz',
+        roster: ['a', 'b'].map((n, i) => ({ userId: 'u-' + n, name: n, teamName: 'T', teamNumber: 1, spec: BB_DEFAULT_SPEC, assists: { ...DEFAULT_ASSISTS }, startIndex: 0, alliance: i ? 'blue' as const : 'red' as const, introElo: 1200 })),
+      });
+    }
+    for (const n of staged ? ['a', 'b'] : ['a']) {
+      room.add({ id: n, send: (m) => void (n === 'a' && got.push(m)), connected: true, disconnectAt: 0, caps, ...(staged ? { userId: 'u-' + n } : {}), player: { ...seat, clientId: n, name: n } });
+    }
+    room.maybeStartRanked();
+    const before = J((room as unknown as { clients: Map<string, Client> }).clients.get('a')!.player.spec);
+    room.onMessage('a', { t: 'update', patch: { name: 'New', startRole: 'far', spec: odd(18), teamName: 'Odd team' } });
+    const p = (room as unknown as { clients: Map<string, Client> }).clients.get('a')!.player;
+    room.stop();
+    return { kept: J(p.spec) === before && p.teamName === seat.teamName, name: p.name, role: p.startRole, errs: got.filter((m) => m.t === 'error') as Extract<ServerMsg, { t: 'error' }>[] };
+  };
+  const lobby = seated(false, [...CLIENT_CAPS]);
+  check('robot doors: a lobby seat keeps the robot it has, is told once, and the rest of the message applies',
+    lobby.kept && lobby.name === 'New' && lobby.role === 'far' && lobby.errs.length === 1 && lobby.errs[0].code === ROBOT_REFUSED_CODE && lobby.errs[0].message === ROBOT_UNFIT && isRobotRefusal(lobby.errs[0].message, lobby.errs[0].code), J(lobby));
+  const now = seated(true, [...CLIENT_CAPS]);
+  const old = seated(true, CLIENT_CAPS.filter((c) => c !== SANDBOX_CAP));
+  check('robot doors: ...and in a called match, where a build that would take the sentence for a cancellation is not sent it',
+    now.kept && now.errs.length === 1 && now.errs[0].code === ROBOT_REFUSED_CODE && old.kept && old.role === 'far' && old.errs.length === 0, J([now, old]));
+
+  const idx = readFileSync('server/index.ts', 'utf8').replace(/\r\n/g, '\n');
+  check('robot doors: the join refuses with the code, and never a driver on the staged roster',
+    /let player = admitPlayer\(msg\.player, r\.gameId\);\s*if \(!player && user && r\.stagedFor\(user\.userId\)\) \{[\s\S]{0,300}?player = admitCalled\(msg\.player, r\.gameId, fitted, user\.userId\);\s*\}\s*if \(!player\) \{\s*send\(\{ t: 'error', code: ROBOT_REFUSED_CODE, message: ROBOT_UNFIT \}\);\s*abandon\(\);\s*return;/.test(idx));
+  check('robot doors: ...and so does the queue, before anything is paired',
+    /const queuedPlayer = admitPlayer\([\s\S]{0,200}?if \(!queuedPlayer\) \{\s*send\(\{ t: 'error', code: ROBOT_REFUSED_CODE, message: ROBOT_UNFIT \}\);\s*return;/.test(idx) && !/sanitizePlayer\(msg\.player/.test(idx));
+  check('robot doors: ...and the tab that hosts a LAN room', /if \(!admitPlayer\(m\.player, room\.gameId\)\) \{\s*post\(\{ k: 'refused', id: m\.id, message: ROBOT_UNFIT \}\);\s*return;/.test(readFileSync('src/lan/hostWorker.ts', 'utf8').replace(/\r\n/g, '\n')));
+
+  // the lobby says so until the next pick: the roster that follows the refusal clears `error`, not this
+  const lob = readFileSync('src/ui/Lobby.tsx', 'utf8').replace(/\r\n/g, '\n');
+  const roster = lob.slice(lob.indexOf("lobby.on('roster'"), lob.indexOf("lobby.on('react'"));
+  check('robot doors: a custom room says a robot was refused and which one the seat has, and no roster clears it',
+    /if \(lobby\.clientId && phaseRef\.current === 'room' && isRobotRefusal\(msg, code\)\) \{\s*setRobotRefused\(\{ msg \}\);\s*return;/.test(lob) && roster.length > 0 && !/setRobotRefused/.test(roster) &&
+      /\{robotRefused\.msg\} You still have \{mySpec\.name\}\./.test(lob) && (lob.match(/\{refusedLine\}/g) ?? []).length === 2 && /error: error \|\| robotRefused\?\.msg \|\| null/.test(lob));
+  check('robot doors: ...in its strategy window too, and the next pick clears it',
+    /ranked=\{false\}\s*robotRefused=\{robotRefused\}/.test(lob) && /const pickSpec = [\s\S]{0,40}?setRobotRefused\(null\);/.test(lob) && /const onBuilderChange = [\s\S]{0,40}?setRobotRefused\(null\);/.test(lob));
+
+  // WHAT IS NOT A MESSAGE OR AN ADDRESS (the same front door)
+  const reads = (f: string): boolean => {
+    try {
+      return !!decodeClientMsg(f);
+    } catch {
+      return false;
+    }
+  };
+  check('front door: a frame that is not an object is not a message, and one that is still reads',
+    ['null', '[]', '1', '"x"', 'true', '{'].every((f) => !reads(f)) && reads('{"t":"ping","ts":1}'));
+  const http = idx.slice(idx.indexOf('const httpServer = createServer('));
+  check('front door: an address that cannot be read is answered 400 before anything reads it',
+    /^const httpServer = createServer\(\(req, res\) => \{\s*(?:\/\/[^\n]*\s*)*if \(!URL\.canParse\(req\.url \?\? '\/', 'http:\/\/x'\)\) \{\s*res\.writeHead\(400\)\.end\(\);\s*return;/.test(http) && !URL.canParse('//', 'http://x') && URL.canParse('/health', 'http://x'));
 }
 
 // A LOADED ROBOT GOES THROUGH THE LIVE DOOR, and sandbox numbers stay with the robot they were set on
@@ -39375,7 +39620,7 @@ const IMP_REVIEW_HULLS: Record<string, ImportedRobot> = {
   check('visuals/caps: the capability is on both lists, and a client without it is not a participant',
     PROTO.CLIENT_CAPS.includes(IV.IMPORT_VISUALS_CAP) && PROTO.SERVER_CAPS.includes(IV.IMPORT_VISUALS_CAP) && IV.IMPORT_VISUALS_CAP === 'importVisuals'
       && IV.hasVisualsCap(PROTO.CLIENT_CAPS) && !IV.hasVisualsCap([]) && !IV.hasVisualsCap(undefined) && !IV.hasVisualsCap(['robotImport']));
-  check('visuals/caps: coerceCaps still keeps every cap this build advertises (16 is the ceiling)', PROTO.coerceCaps(PROTO.CLIENT_CAPS).length === PROTO.CLIENT_CAPS.length && PROTO.CLIENT_CAPS.length <= 16);
+  check('visuals/caps: ⚠️ the server reads every cap this build advertises, and no more than its own limit', PROTO.coerceCaps(PROTO.CLIENT_CAPS).length === PROTO.CLIENT_CAPS.length && PROTO.coerceCaps(Array(99).fill('x')).length === 32);
 
   // ---- a frame fits every transport it crosses ------------------------------------------------
   {
@@ -47482,32 +47727,122 @@ function fxImportFixed(): RobotSpec {
     check('input: ...and let go', !kb.held('w'));
   }
 
-  // ---- UIPLAY-03: a physics engine that does not load ends on a card, not on the boot screen ------------
+  // ---- UIPLAY-03 / PERF-1: pages open without the 2D engine; what steps waits for it, and a failed load can be retried
   {
-    const main = readFileSync('src/main.tsx', 'utf8').replace(/\r\n/g, '\n');
+    const src = (f: string): string => readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
+    const main = src('src/main.tsx');
     check(
-      '⚠️ boot: a rejected `initPhysics()` is handled — it sets the failure and still mounts',
-      /Promise\.all\(\[initPhysics\(\), lanReady, statusOrTimeout, fontsOrTimeout\]\)\.then\(\s*\(\) => \{[\s\S]*?\},[\s\S]*?\(err: unknown\) => \{[\s\S]*?bootFailed = true;\s*bumpBoot\(\);\s*mount\(\);/.test(main),
-      'src/main.tsx — with no handler, mount() never ran and the boot screen stayed up forever',
+      '⚠️ boot: the 2D engine starts with the page and the page does not wait for it, and its failure is handled',
+      /\ninitPhysics\(\)\.catch\(/.test(main) && /Promise\.all\(\[lanReady, statusOrTimeout, fontsOrTimeout\]\)/.test(main),
+      'src/main.tsx',
+    );
+    const gv = src('src/ui/GameView.tsx');
+    check(
+      '⚠️ boot: a match waits for the 2D engine before its controller exists, and a failed load is a card with Try again and a way out',
+      /if \(!physicsReady\(\)\) \{[\s\S]{0,300}?await initPhysics\(\);[\s\S]{0,300}?setEngineFailed\(true\);\s*return;[\s\S]*?new GameController\(/.test(gv) &&
+        /\{engineFailed && \([\s\S]{0,300}?\{ENGINE_FAILED\}[\s\S]{0,300}?engineNext\.press\(\);[\s\S]{0,160}?onClick=\{onExit\}/.test(gv) &&
+        /engineRetry\(engineRetried, \(\) => \{[\s\S]{0,120}?bootRef\.current\?\.\(\);/.test(gv),
+      'src/ui/GameView.tsx',
+    );
+    const rv = src('src/ui/ReplayView.tsx');
+    check(
+      '⚠️ boot: a replay, a record run, the gallery and an auto rehearsal wait for the 2D engine too',
+      /Promise\.all\(\[initPhysics\(\)/.test(rv) &&
+        /\[replayId, preloadReplay, attempt\]/.test(rv) &&
+        /if \(!roomPhysicsReady\(settings\.game\)\)[\s\S]{0,400}preloadRoomPhysics\(settings\.game\)\.then\(connect/.test(src('src/ui/RecordRun.tsx')) &&
+        /initPhysics\(\)\]/.test(src('src/games/biobuzz/GalleryRoute.tsx')) &&
+        /initPhysics\(\)\]/.test(src('src/ui/AutonomousSetup.tsx')) &&
+        /await initPhysics\(\);\s*const r = runAutoHeadless/.test(src('src/ui/zenithLaunch.ts')),
+    );
+    // the address test, as the page gets it: the config writes it inside a string, so its backslashes are doubled
+    const link = /name: 'replay-link-engine-preload'[\s\S]{0,700}?"if \(\/(.+?)\/\.test\(location\.pathname\)\)/.exec(src('vite.config.ts'))?.[1];
+    const asks = (p: string): boolean => !!link && new RegExp(link.replace(/\\\\/g, '\\')).test(p);
+    check(
+      'boot: a replay link, which shows nothing without the engine, asks for it with the page: with the season in it or not, and nothing else does',
+      ['/replay/abc', '/decode/replay/abc', '/biobuzz/replay/abc'].every(asks) &&
+        !['/', '/decode', '/decode/records', '/replay', '/C:/apps/dsim/dist/index.html'].some(asks),
+      String(link),
+    );
+    // NO SEAT WITHOUT THE ENGINE, and a second failure is a reload (some browsers keep a failed import)
+    const { engineGate } = await import('../src/ui/engineGate');
+    let retries = 0;
+    const gateAt = (s: 'in' | 'loading' | 'failed', n = 0) => engineGate(s, n, () => retries++);
+    gateAt('loading')?.press();
+    gateAt('failed')?.press();
+    check(
+      '⚠️ engine: the button that takes a seat is held while the engine loads, offers Try again when it failed, then Reload the page',
+      gateAt('in') === null &&
+        gateAt('loading')?.busy === true &&
+        gateAt('failed')?.label === 'Try again' &&
+        /physics engine/.test(gateAt('failed')?.why ?? '') &&
+        retries === 1 &&
+        gateAt('failed', 1)?.label === 'Reload the page',
+    );
+    const recRun = src('src/ui/RecordRun.tsx');
+    check(
+      'engine: a record run whose physics failed twice offers the reload too, not a retry that cannot work',
+      /setPhysicsFails\(\(n\) => n \+ 1\);\s*setError\(`Couldn’t load the/.test(recRun) &&
+        /const again = engineRetry\(physicsFails > 1, retry\);/.test(recRun) &&
+        /onClick=\{again\.press\}/.test(recRun),
+    );
+    const lob = src('src/ui/Lobby.tsx');
+    const mm = src('src/ui/Matchmaking.tsx');
+    check(
+      '⚠️ engine: creating, joining by a code, an invite, readying up, starting, the ranked queue and a challenge all wait for it; watching and a staged match do not',
+      /if \(gate\) return;\s*if \(!create \|\|/.test(lob) &&
+        /if \(gate && !autoJoinWatch\) return;\s*if \(autoJoin &&/.test(lob) &&
+        /\}, \[autoJoin, !gate\]\);/.test(lob) &&
+        /'Enter' && !gate && joinWithCode/.test(lob) &&
+        /\{gate \? <EngineWait gate=\{gate\} \/> : <div className="ds-actions">\s*\{entryMode === 'create'/.test(lob) &&
+        /\? gate && !me\.ready\s*\? \{ on: false, label: gate\.label/.test(lob) &&
+        /disabled: slowConnect \|\| !canStart \|\| !!gate/.test(lob) &&
+        /\{gate \? \(\s*<EngineWait gate=\{gate\} \/>\s*\) : \([\s\S]{0,120}?void find\(\)/.test(mm) &&
+        /if \(gate\) challengeWaits\.current = true;\s*else void find\(\);/.test(mm) &&
+        /if \(gate \|\| !challengeWaits\.current\) return;[\s\S]{0,80}?void find\(\);/.test(mm),
     );
     check(
-      'boot: the gate shows the failure card in place of the app, and the boot screen leaves for it',
-      /\) : bootFailed \? \(\s*<StartFailed \/>\s*\) : ready \? \(/.test(main) && /const showing = \(save && BUILD_CLOSED\) \|\| \(closed \? !asking : save \|\| ready \|\| bootFailed\);/.test(main),
-      'src/main.tsx Root',
+      '⚠️ loading: Esc is heard from the first frame, not once the match is built, and the loading screen has a Leave button',
+      (() => {
+        const boot = gv.slice(gv.indexOf('async function boot()'), gv.indexOf('bootRef.current = boot;'));
+        return !/addEventListener\('keydown'/.test(boot) && /setPadMenuHandler\(\(\) => \{[\s\S]{0,1000}?addEventListener\('keydown', onKey\)/.test(gv);
+      })() && /onClick=\{onLeave\}>\s*Leave/.test(gv) && /steps=\{loadSteps\}\s*onLeave=\{onExit\}/.test(gv),
     );
-    let html = '';
-    try {
-      const { renderToStaticMarkup } = await import('react-dom/server');
-      const { createElement } = await import('react');
-      const { StartFailed } = await import('../src/ui/AppBoundary');
-      html = renderToStaticMarkup(createElement(StartFailed));
-    } catch (e) {
-      html = `threw: ${(e as Error).message}`;
-    }
     check(
-      'boot: the failure card says what failed, that it reloads, and has the one button',
-      /role="alert"/.test(html) && /Couldn’t start the simulator\./.test(html) && /WebAssembly/.test(html) && (html.match(/<button/g) ?? []).length === 1 && />Reload</.test(html),
-      html.slice(0, 120),
+      'closing: an online seat is guarded before its first HUD (loading, the engine card), and a solo run only with one',
+      /\(session \? !session\.spectator && !hud\?\.net\?\.failed : !!hud && hud\.phase !== 'pre'/.test(gv) && !/const losable =\s*!!hud &&/.test(gv),
+    );
+    // PERF-7: a match fetches every cue as it opens, so the whole set stays small (it was 1.16 MB)
+    const cues = [...src('src/audio.ts').matchAll(/'(sounds\/[^']+)'/g)].map((m) => readFileSync(`public/${m[1]}`).length);
+    check('sound: every cue file is there, and the set is under 300 KB', cues.length === 6 && cues.reduce((a, b) => a + b, 0) < 300_000, cues.join(' '));
+    // the loader itself, in a process where nothing is loaded yet and WebAssembly refuses the first time
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--input-type=module',
+        '-e',
+        `const p2 = await import('./src/sim/physicsEngine.ts'), p3 = await import('./src/games/biobuzz/sim3d/engine.ts');
+         const { createWorld, DEFAULT_ASSISTS } = await import('./src/sim/spawn.ts'), { DEFAULT_SPEC } = await import('./src/sim/specDefaults.ts'), { step } = await import('./src/sim/world.ts');
+         const tick = () => { try { step(createWorld('free', 1, [{ id: 0, alliance: 'blue', spec: DEFAULT_SPEC, assists: DEFAULT_ASSISTS, startIndex: 0 }]), 1 / 60, new Map()); return 'stepped'; } catch (e) { return e.message; } };
+         const say = (p) => p.then(() => 'ok', () => 'failed');
+         const early = tick(), real = WebAssembly.instantiate;
+         // the engines hand over raw bytes; node's own fetch, a compiled module
+         WebAssembly.instantiate = (b, i) => (b instanceof WebAssembly.Module ? real(b, i) : Promise.reject(new Error('blocked')));
+         const shared = p2.initPhysics() === p2.initPhysics();
+         const first = [await say(p2.initPhysics()), await say(p3.initPhysics3d()), p2.physicsReady(), p3.physics3dReady()];
+         WebAssembly.instantiate = real;
+         const again = [await say(p2.initPhysics()), await say(p3.initPhysics3d()), p2.physicsReady(), p3.physics3dReady()];
+         console.log('RESULT' + JSON.stringify({ early, shared, first, again, after: tick() }));`,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    const r = JSON.parse(out.slice(out.indexOf('RESULT') + 6)) as { early: string; shared: boolean; first: unknown[]; again: unknown[]; after: string };
+    check('⚠️ engine: a step before `initPhysics()` is refused by name, and steps after it', r.early.includes('await initPhysics() first') && r.after === 'stepped', `${r.early} / ${r.after}`);
+    check(
+      '⚠️ engine: callers share one load, and a failed load (2D or 3D) is forgotten, so the next call really retries',
+      r.shared && JSON.stringify(r.first) === '["failed","failed",false,false]' && JSON.stringify(r.again) === '["ok","ok",true,true]',
+      JSON.stringify(r),
     );
   }
 
@@ -49727,6 +50062,205 @@ function fxImportFixed(): RobotSpec {
   }
 }
 
+// THE DESKTOP APP CLOSES, STARTS TWICE AND HOSTS HONESTLY, and Ctrl is not a driving key (PERF-2, 3, 4, 9, 11).
+// `electron/closing.cjs` and `lanHost.cjs` are run; `main.cjs` is pinned as source, as in batch H.
+{
+  const req = (await import('node:module')).createRequire(import.meta.url);
+  const { spawn } = await import('node:child_process');
+  const { createServer } = await import('node:http');
+  const { closeGuard, HOSTING, MATCH } = req(pathResolve('electron/closing.cjs'));
+  const lan = req(pathResolve('electron/lanHost.cjs'));
+  const rd = (p: string): string => readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+  const main = rd('electron/main.cjs');
+
+  // -- the question
+  let hosting = false;
+  let leave = false;
+  let asked: unknown[] = [];
+  const guard = () => {
+    asked = [];
+    return closeGuard({ hosting: () => hosting, ask: (t: unknown) => { asked.push(t); return leave; } });
+  };
+  let g = guard();
+  check('closing: with nothing to lose the app quits and asks nothing', g.mayQuit() === true && asked.length === 0);
+  check('closing: a page that guards itself (a match) is asked about, and Stay keeps it', g.mayUnload() === false && asked[0] === MATCH);
+  leave = true;
+  check('closing: ...and Leave lets it go', g.mayUnload() === true && asked.length === 2);
+  hosting = true;
+  leave = false;
+  g = guard();
+  check('closing: a running LAN server asks, and Stay keeps it', g.mayQuit() === false && asked[0] === HOSTING);
+  leave = true;
+  check('closing: ...Leave quits, and a match in the same window is not a second question', g.mayQuit() && g.mayUnload() && g.mayQuit() && asked.length === 2);
+  leave = false;
+  g = guard();
+  g.letGo();
+  check('closing: a shutdown or an update install is never held up by a question', g.mayQuit() && g.mayUnload() && asked.length === 0);
+  g.keep();
+  check('closing: ...and an install that failed brings the question back', g.mayQuit() === false && asked[0] === HOSTING);
+  hosting = false;
+  check(
+    'closing: main.cjs asks on close, quit and unload, BEFORE it stops the LAN server',
+    /win\.on\('close', \(event\) => \{\s*if \(process\.platform !== 'darwin' && !closing\.mayQuit\(\)\) event\.preventDefault\(\);/.test(main) &&
+      /on\('will-prevent-unload', \(event\) => \{\s*if \(closing\.mayUnload\(\)\) event\.preventDefault\(\);/.test(main) &&
+      /app\.on\('before-quit', \(event\) => \{[\s\S]{0,120}?if \(!closing\.mayQuit\(\)\) \{\s*event\.preventDefault\(\);\s*return;\s*\}[\s\S]{0,120}?lanHost\.stop\(\);/.test(main),
+  );
+  check(
+    'closing: ...and lets go for an update install, a sign-out, a shutdown and a signal',
+    /if \(!updater \|\| !readyVersion\) return false;[\s\S]{0,140}?closing\.letGo\(\);[\s\S]{0,200}?quitAndInstall/.test(main) &&
+      /on\('session-end', \(\) => closing\.letGo\(\)\)/.test(main) &&
+      /powerMonitor\.on\('shutdown', \(\) => closing\.letGo\(\)\)/.test(main) &&
+      /process\.on\(signal, \(\) => \{\s*closing\.letGo\(\);\s*app\.quit\(\);/.test(main),
+  );
+
+  // -- the page's half: only a shell that can ask gets the extra guard (an older one would just not close)
+  {
+    const { askBeforeClose } = await import('../src/desktop');
+    const had = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const held = (bridge: unknown, losing: boolean): boolean => {
+      const win = Object.assign(new EventTarget(), { dsim: bridge });
+      Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
+      const undo = askBeforeClose(() => losing);
+      const e = new Event('beforeunload', { cancelable: true });
+      win.dispatchEvent(e);
+      undo();
+      const after = new Event('beforeunload', { cancelable: true });
+      win.dispatchEvent(after);
+      return e.defaultPrevented && !after.defaultPrevented;
+    };
+    try {
+      check('closing: a live match guards the page in a shell that asks, until it is undone', held({ isDesktop: true, asksBeforeClose: true }, true));
+      check(
+        'closing: ...not when nothing would be lost, not on the web, and not in an older shell',
+        !held({ isDesktop: true, asksBeforeClose: true }, false) && !held(undefined, true) && !held({ isDesktop: true }, true),
+      );
+    } finally {
+      if (had) Object.defineProperty(globalThis, 'window', had);
+      else delete (globalThis as { window?: unknown }).window;
+    }
+    check('closing: the preload says this shell asks', /asksBeforeClose: true/.test(rd('electron/preload.cjs')));
+  }
+
+  // -- one copy
+  check(
+    'one copy: a second start ends before it opens anything, and the first comes forward',
+    /if \(!app\.requestSingleInstanceLock\(\)\) process\.exit\(0\);/.test(main) &&
+      main.indexOf('requestSingleInstanceLock()') < main.indexOf('new BrowserWindow(') &&
+      /app\.on\('second-instance', \(\) => \{[\s\S]{0,200}?bringForward\(\);/.test(main) &&
+      /if \(mainWindow\.isMinimized\(\)\) mainWindow\.restore\(\);\s*mainWindow\.show\(\);/.test(main),
+  );
+  check(
+    'one copy: an update lets the lock go first (on Linux the new copy starts before the old one quits)',
+    /app\.releaseSingleInstanceLock\(\);[\s\S]{0,200}?quitAndInstall/.test(main),
+  );
+  check(
+    'one copy: ...and an install that fails takes the lock and the closing question back, but a failed check changes nothing',
+    /installing = true;\s*closing\.letGo\(\);/.test(main) &&
+      /autoUpdater\.on\('error', \(\) => \{\s*if \(!installing\) return;\s*installing = false;\s*closing\.keep\(\);\s*app\.requestSingleInstanceLock\(\);/.test(main),
+  );
+
+  // -- Host LAN, with a stand-in for the bundled server that listens (or fails to) as the real one does
+  // another copy of DSIM on the port: it answers `/health` as well as ours would
+  const taken = createServer((_q, r) => r.end('ok'));
+  await new Promise<void>((r) => taken.listen(0, '0.0.0.0', r));
+  const port = (taken.address() as { port: number }).port;
+  const tmp = mkdtempSync(joinPath(tmpdir(), 'dsim-lanhost-'));
+  const proc = process as { resourcesPath?: string };
+  const hadResources = proc.resourcesPath;
+  try {
+    const dir = joinPath(tmp, 'app.asar', 'dist-server');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      joinPath(dir, 'lan.mjs'),
+      `import http from 'node:http';
+const s = http.createServer((q, r) => r.end('ok'));
+s.on('error', (e) => { console.error('[server] http server error:', e); process.stderr.write('', () => process.exit(1)); });
+s.listen(Number(process.env.PORT), '0.0.0.0', () => console.log('[server] DECODE game server listening on 0.0.0.0:' + process.env.PORT));`,
+    );
+    proc.resourcesPath = tmp;
+    const app = { isPackaged: true, getPath: () => tmp };
+    const busy = await lan.start(app, { port });
+    check(
+      'host LAN: a port another program holds is said to be in use, and nothing claims to run',
+      new RegExp(`Port ${port} is already in use`).test(String(busy.error)) && lan.status().running === false,
+      JSON.stringify(busy),
+    );
+    // the REAL server on that same port leaves instead of living on with nobody to serve
+    const code = await new Promise<number | string | null>((done) => {
+      const p = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
+        env: { ...lan.childEnv(tmp, port), SERVE_CLIENT: undefined },
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      let err = '';
+      p.stderr.on('data', (d) => (err += String(d)));
+      const t = setTimeout(() => p.kill('SIGKILL'), 60_000);
+      p.on('close', (c, sig) => {
+        clearTimeout(t);
+        done(/EADDRINUSE/.test(err) ? (c ?? sig) : `no EADDRINUSE line: ${c ?? sig} ${err.slice(0, 200)}`);
+      });
+    });
+    check('host LAN: the server exits when its port is taken, after saying so', code === 1, String(code));
+    taken.closeAllConnections();
+    await new Promise((r) => taken.close(r));
+    const free = await lan.start(app, { port });
+    check('host LAN: ...and on a free port it hosts', free.running === true && free.port === port, JSON.stringify(free));
+    await lan.stop();
+    // a stop during a start ends that start at once: waiting out its 8 s, it then killed the next server
+    const cut = lan.start(app, { port });
+    await lan.stop();
+    const next = await lan.start(app, { port });
+    const ended = await Promise.race([cut.then(() => true), new Promise((r) => setTimeout(() => r(false), 2000))]);
+    check('⚠️ host LAN: a start that was stopped is over, and never touches the server started after it', ended === true && next.running === true && lan.status().running === true);
+    await lan.stop();
+  } finally {
+    await lan.stop();
+    taken.close();
+    if (hadResources === undefined) delete proc.resourcesPath;
+    else proc.resourcesPath = hadResources;
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  check(
+    'host LAN: no other server error ends the process (production logs it and carries on)',
+    /if \(e\.code === 'EADDRINUSE'\) process\.stderr\.write\('', \(\) => process\.exit\(1\)\);/.test(rd('server/index.ts')) &&
+      /process\.on\('uncaughtException', \(e\) => console\.error\(/.test(rd('server/index.ts')),
+  );
+  check(
+    'host LAN: the line the app waits for is the one the server prints',
+    /console\.log\(`\[server\] DECODE game server listening on /.test(rd('server/index.ts')) && /\/listening on\//.test(rd('electron/lanHost.cjs')),
+  );
+
+  // -- npm run dist
+  const dist = (JSON.parse(rd('package.json')) as { scripts: Record<string, string> }).scripts.dist;
+  check(
+    'dist: no Windows-only syntax, and no platform named, so each system builds its own app',
+    /process\.env\.ELECTRON='1'/.test(dist) && !/\bset |--win|--mac|--linux|\$/.test(dist),
+    dist,
+  );
+
+  // -- Ctrl, Cmd and the Windows key
+  check(
+    'driving keys: Ctrl, Cmd and the Windows key are refused, each with its reason',
+    ['control', 'meta', 'os'].every((k) => /while you drive/.test(keyWarning(k) ?? '')),
+  );
+  check('driving keys: the reason for Ctrl does not say it closes the window, which it does not do on a Mac', !/clos/.test(keyWarning('control') ?? 'clos'));
+  check(
+    'driving keys: ...and nothing the app ships, nor Shift, Alt or Tab, is',
+    [...KEY_ACTIONS.flatMap((a) => DEFAULT_BINDINGS.keys[a]), 'shift', 'alt', 'altgraph', 'tab', 'o', 's'].every((k) => keyWarning(k) === null),
+  );
+  const old = mergeBindings({ keys: { ...DEFAULT_BINDINGS.keys, fire: ['control'] } });
+  check(
+    'driving keys: a bind saved before the rule still loads and still works',
+    old.keys.fire.join() === 'control' && effectiveBindings(old, 'decode').keys.fire.join() === 'control',
+  );
+  const cs = rd('src/ui/ControlsSection.tsx');
+  check(
+    'driving keys: the capture refuses before it assigns, and a row holding an old one says why',
+    /const warning = keyWarning\(k\);\s*setRefused\(warning\);\s*if \(warning\) return;\s*const taken = keyConflict\(/.test(cs) &&
+      /const warning = list\.map\(keyWarning\)\.find\(\(w\) => w\);/.test(cs) &&
+      /\{warning && <span className="ds-hint warn ds-bind-warn">\{warning\}<\/span>\}/.test(cs),
+  );
+}
+
 // ---- BATCH J: small UI fixes (merge audit) --------------------------------------------------------
 {
   const src = (p: string): string => readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
@@ -51012,9 +51546,35 @@ function fxImportFixed(): RobotSpec {
       /outline and measurements/.test(body) && /only if you turn sharing on/i.test(body) && /never\s+written to a database or a replay/.test(body) && /In a Public room/.test(body) && /signed-in/.test(body) && /keeps it until they leave that room/.test(body) && /show any robot as an outline on their own screen/.test(body) && /report a look after a match/.test(body));
     check('L2.10: the Replays bullet says what a room replay holds of an import', /A replay of a room match with an imported robot\s+also holds that robot’s measurements, never its model or pictures\./.test(P));
     check('L2.10: the terms carry the Imported robots paragraph', /\*\*Imported robots\.\*\* Import only CAD you have the right to use\./.test(LEG.TERMS_MD) && LEG.TERMS_MD.includes('A look must not be offensive: players can hide') && LEG.TERMS_MD.includes('may lose access.'));
-    check('L2.10: the revision is today, and the key derived from it follows', LEG.LEGAL_UPDATED === 'November 28, 2026' && LEG.LEGAL_VERSION === '2026-11-28', LEG.LEGAL_VERSION);
+    check('L2.10: the revision is today, and the key derived from it follows', LEG.LEGAL_UPDATED === 'December 30, 2026' && LEG.LEGAL_VERSION === '2026-12-30', LEG.LEGAL_VERSION);
     check('L2.10: the new text uses typographic apostrophes and no spaced dash', !/\w'\w/.test(body) && !/ [-–—] /.test(body) && !/ [-–—] /.test(LEG.TERMS_MD.slice(LEG.TERMS_MD.indexOf('**Imported robots.**'), LEG.TERMS_MD.indexOf('## What we do not promise'))));
   }
+}
+// ====================================================================================================
+// WHAT AN ACCOUNT DELETION KEEPS: the policy, the delete panel and the FAQ say what `deleteAccount` does
+// (`npm run dbtest`, "deletion:", holds the deletion itself). And a tied match reads TIE, not LOSS.
+// ====================================================================================================
+{
+  const LEG = await import('../src/legalText');
+  const flat = (s: string): string => s.replace(/\r\n/g, '\n').replace(/\s+/g, ' ');
+  const P = flat(LEG.PRIVACY_MD);
+  const at = P.indexOf('## What stays after you delete your account');
+  const kept = P.slice(at, P.indexOf('If you are in the UK, EU', at));
+  const says = (re: RegExp): boolean => at > 0 && re.test(kept);
+  check('deletion text: the policy lists every thing that stays, and no longer says there are two',
+    !/Two things deliberately survive/.test(P) && ['Matches you played', 'Duo records', 'Payments', 'Paid months you have not used', 'A suspension, a lock on ranked play', 'Competitions', 'Moderation', 'Matches other people hosted'].every((t) => kept.includes(`**${t}`)));
+  check('deletion text: ...the match side: “Deleted player”, what is kept of it, for how long, and that it shares a random number',
+    says(/shown as “Deleted player”/) && says(/the score, the result, the type of drivetrain, your rating before and after, whether you were in a party with the other players, whether you left early or were away and for how long, and any rating points you lost for leaving/) && says(/one random number that is not linked to you/) && says(/for as long as the matches are/));
+  check('deletion text: ...the duo record goes to the partner without the name or robot, and which replay goes',
+    says(/stay with your partner, as their own record/) && says(/Your name and your robot are removed/) && says(/first driver of the run, its replay is deleted/));
+  check('deletion text: ...the paid months: what is kept, until when, and none for a refunded payment',
+    says(/the date your membership ends and which payments paid for it/) && says(/deleted within an hour or so of that date passing/) && says(/refunded payment gives no months back/));
+  const panel = flat(readFileSync('src/ui/Account.tsx', 'utf8'));
+  check('deletion text: the delete panel says the same in short and links the policy',
+    /as “Deleted player”, with the score and ratings/.test(panel) && /A duo record stays with your partner, without your name or robot, but the replay of a run they started stays and still shows your robot/.test(panel) && /unless the payment was refunded/.test(panel) && /href=\{appUrl\('\/privacy'\)\}/.test(panel));
+  check('deletion text: ...and so does the FAQ', /as “Deleted player”, and a duo record stays with your partner/.test(readFileSync('site/pages/faq.html', 'utf8')));
+  const hist = readFileSync('src/ui/MatchHistory.tsx', 'utf8');
+  check('tie text: a versus match with no winner reads TIE in the table and Tie on a phone', /r\.won == null \? \(\s*<span className="mh-result">TIE<\/span>/.test(hist) && /r\.won == null \? 'Tie'/.test(hist));
 }
 // ====================================================================================================
 // BATCH Q: the Outline button draws its pressed state (Q1); a look refused for want of an account is
@@ -52740,6 +53300,43 @@ const scoreScreenRanked = (mode: '1v1' | '2v2') => {
 };
 const scoreScreenCharged = (x: { dodges: DodgeReport[]; behaviour: ScoreScreenBeh[] }) =>
   x.dodges.length + x.behaviour.reduce((n, b) => n + b.offenders.length, 0);
+
+/* THE REMATCH VOTE OPENS WHEN THE RATED MATCH IS FINAL (`Room.rematchClosed`). A client that is sent
+   no tally, or one with `need` 0, draws no button (`GameController.rematchTally`). */
+{
+  const tallies = (x: ReturnType<typeof scoreScreenRanked>, id: string) =>
+    x.rec[id].filter((m) => m.t === 'rematch') as Extract<ServerMsg, { t: 'rematch' }>[];
+  const voteAll = (x: ReturnType<typeof scoreScreenRanked>): void => {
+    for (const id of x.ids) x.room.onMessage(id, { t: 'rematch', on: true });
+  };
+  {
+    const x = scoreScreenRanked('1v1');
+    let tick = -1;
+    x.play({ atTick: [600, () => { voteAll(x); tick = x.room.worldForTest()?.tick ?? -1; }], atPost: () => voteAll(x) });
+    check('⚠️ ranked rematch: a vote by everyone in a live rated match does nothing, and it is rated at the end',
+      tick === 600 && x.outcomes.length === 1 && x.outcomes[0].ranked === true, JSON.stringify({ tick, o: x.outcomes.map((o) => o.ranked) }));
+    check('ranked rematch: one tally is sent, when the match is final', x.ids.every((id) => tallies(x, id).length === 1 && tallies(x, id)[0].need === 2 && tallies(x, id)[0].votes === 0),
+      JSON.stringify(tallies(x, 'red')));
+  }
+  for (const [name, leave] of [['leaves', (r: Room) => r.detach('red', undefined, true)], ['forfeits', (r: Room) => { r.abandonSlot('red'); r.detach('red', undefined, true); }]] as const) {
+    const x = scoreScreenRanked('1v1');
+    x.play({ silent: new Set(['red']), atTick: [600, () => leave(x.room)] });
+    check(`ranked rematch: a driver who ${name} mid-match leaves the other no dead REMATCH button`,
+      x.R.finalized && tallies(x, 'blue').length > 0 && tallies(x, 'blue').every((t) => t.need === 0), JSON.stringify(tallies(x, 'blue')));
+  }
+  {
+    const x = scoreScreenRanked('1v1');
+    x.play();
+    x.room.detach('red', undefined, true);
+    check('ranked rematch: ...nor does one who leaves from the results', tallies(x, 'blue').at(-1)?.need === 0, JSON.stringify(tallies(x, 'blue')));
+    const y = scoreScreenRanked('1v1');
+    y.room.advanceForTest(600);
+    y.room.detach('red', undefined, true);
+    y.room.detach('blue', undefined, true);
+    y.lapseGrace();
+    check('ranked rematch: a match that never finishes never sends a tally', !y.R.finalized && tallies(y, 'red').length + tallies(y, 'blue').length === 0);
+  }
+}
 
 {
   // every route off the score screen, in the settle window and once the results are up
@@ -59244,7 +59841,7 @@ const scoreScreenCharged = (x: { dodges: DodgeReport[]; behaviour: ScoreScreenBe
     readFileSync('src/ui/device.ts', 'utf8').includes('openWithoutSaving(window.location.pathname, window.location.search)') &&
       readFileSync('src/main.tsx', 'utf8').includes('save && (BUILD_CLOSED || !closed) ?'));
   check('phone setup: every game has a real picture of itself and of each camera it offers',
-    [['biobuzz', 'game auto driver chase'], ['decode', 'game auto chase'], ['chain', 'game auto chase']].every(([g, of]) => of.split(' ').every((v) => readFileSync(`public/setup/${g}-${v}.webp`).length > 1000)));
+    [['biobuzz', 'game game-wide auto driver chase'], ['decode', 'game game-wide auto chase'], ['chain', 'game game-wide auto chase']].every(([g, of]) => of.split(' ').every((v) => readFileSync(`public/setup/${g}-${v}.webp`).length > 1000)));
   check('turning: every page is held sideways (owner, 2026-12-26: "No more vertical")',
     ['home', 'modes', 'matchmaking', 'configure', 'records', 'profile', 'account', 'lobby', 'rooms', 'game', 'replay', 'competitions', 'donate', ''].every((x) => turnFor(x, true) === 'sideways' && turnFor(x, false) === 'sideways'));
   check('⚠️ turning: a phone holds Wrapped upright, its story cards being tall; a tablet has the desktop page, sideways', turnFor('wrapped', true) === 'upright' && turnFor('wrapped', false) === 'sideways');
@@ -59709,6 +60306,358 @@ const scoreScreenCharged = (x: { dodges: DodgeReport[]; behaviour: ScoreScreenBe
     check(`part colors: ...and once more over: the same as it was left there (${way})`, J((third.colors ?? []).filter((c) => c.bodies.length).map((c) => [c.color, c.bodies])) === J([['#0000ff', [12, 15]]]), J(third.colors));
   }
   check('part colors: a deleted part keeps its colour for Restore all; nothing of a colour names a body after a new file is read', J(em.deleteBodies(c1, [2], false).setup.colors) === J(red) && em.readSetup(c1.setup, {}).colors === undefined);
+}
+
+{
+  // ── account wording ───────────────────────────────────────────────────────
+  const src = (f: string): string => readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+
+  const admin = src('src/ui/AdminLive.tsx');
+  const words = ((await import('../src/notices')) as any).exactDurationWords;
+  check('ACCT-2: a lockdown’s length is said in full',
+    [words?.(45), words?.(60), words?.(145), words?.(1440)].join('|') === '45 minutes|1 hour|2 hours 25 minutes|1 day', String(words?.(145)));
+  check('ACCT-2: both lockdown boxes hold the typed text until blur, and any lockdown asks first',
+    (admin.match(/<NumberField /g) ?? []).length === 2 && admin.includes("\n    if (!confirmed('Lock down', when,") && !admin.includes('Number(e.target.value) || 1'));
+  const { NumberField } = await import('../src/robotImport/ui/NumberField');
+  const box = renderToStaticMarkup(createElement(NumberField as never, { label: 'Lasting, minutes', value: 30, min: 1, max: 1440, step: 1, disabled: true, onCommit: () => {} } as never));
+  check('ACCT-8: the length box is named, and still goes off with "Until lifted"',
+    admin.includes('label="Lasting, minutes"') && /<input[^>]*disabled/.test(box), box);
+
+  const flows = (await import('../src/lib/authFlows')) as any;
+  const refused = [{ code: 'email_not_confirmed', status: 403 }, { code: 'EMAIL_NOT_VERIFIED', status: 403 }];
+  check('ACCT-3: an unverified address is not called a bad address',
+    refused.every((e) => flows.describeAuthError(e, 'x') === 'Your email isn’t verified yet.' && flows.isUnverifiedEmail?.(e)) &&
+      !flows.isUnverifiedEmail?.({ code: 'email_address_invalid', status: 400 }), flows.describeAuthError(refused[0], 'x'));
+  check('ACCT-3: ...the sign-in form sends a new code and opens the code step',
+    /mode === 'in' && isUnverifiedEmail\(err\)\) \{\s*const sent = await requestEmailVerification\(email\);\s*setUnverified\(true\);\s*setMode\('verify'\);/.test(src('src/ui/AuthPanel.tsx')));
+
+  const page = src('src/ui/Account.tsx');
+  check('ACCT-6: deleting says to email us for the sign-in identity', page.includes('we will remove it.') && !page.includes('Delete it there too'));
+
+  const failedLink = ((await import('../src/ui/entryToken')) as any).resetLinkFailed;
+  check('ACCT-13: a reset link sent back with an error counts as expired, a plain visit does not',
+    failedLink?.('/account/reset', '?error=INVALID_TOKEN') === true && failedLink('/account/reset', '') === false && failedLink('/', '?error=x') === false);
+  check('ACCT-13: ...and the request form says so above itself',
+    /\{ENTRY_RESET_FAILED && <p className="ds-hint err">\{EXPIRED_LINK\}<\/p>\}\s*<label>/.test(src('src/ui/AccountReset.tsx')));
+
+  const shaped = ((await import('../server/kofi')) as any).looksLikeKofiId;
+  check('ACCT-12: only text that cannot be an id is told to check it',
+    shaped?.('x') === false && shaped('hello there') === false && shaped('00000000-1111-2222-3333-444444444444') === true && shaped('9AB12345CD678901E') === true);
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+}
+
+{
+  // ── profiles on small screens, and one uploading tab ───────────────────────
+  const src = (f: string): string => readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
+  const rule = (css: string, sel: string): string => css.split(`\n${sel} {`)[1]?.split('}')[0] ?? '';
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const played = ((await import('../src/rankedDecay')) as any).playedOnly;
+  const elo = [{ mode: '1v1', rating: 1200, games: 3 }, { mode: '2v2', rating: 1000, games: 0 }];
+  check('ACCT-4: a mode never played has no rating on any profile',
+    played?.(elo).map((e: { mode: string }) => e.mode).join() === '1v1' && (src('src/net/api.ts').match(/\.then\(played\);/g) ?? []).length === 2);
+
+  const W = await import('../src/wrapped');
+  const { SAMPLE_SHORT } = await import('../src/ui/wrapped/sample');
+  const none = { ...SAMPLE_SHORT, totals: { ...SAMPLE_SHORT.totals, matches: 0, seconds: 0 } };
+  check('ACCT-7: no match played is one card', W.wrappedCards(none).join() === 'title', W.wrappedCards(none).join());
+  check('ACCT-7: ...that says to play one, with nothing to download or share',
+    src('src/ui/wrapped/cards.tsx').includes("const NO_MATCHES = 'Play a match first';") && src('src/ui/wrapped/Wrapped.tsx').includes('data.totals.matches > 0 && <StoryShare'));
+
+  const css = src('src/ui/shell.css');
+  check('ACCT-10: a long name is cut with an ellipsis inside its card, the whole of it on hover',
+    rule(css, '.appr-name').includes('text-overflow: ellipsis') && src('src/ui/Appearance.tsx').includes('className="appr-name" title={name}'));
+  check('ACCT-11: a stretched link button centres its text', rule(css, 'a.ds-cta').includes('text-align: center'));
+
+  const app = src('src/ui/App.tsx');
+  check('NET-7: one tab drains the practice backlog at a time, reading it inside the lock',
+    /const drain = async \(\): Promise<void> => \{\s*const sent = [^\n]*navigator\.locks\?\.query\(\)[^\n]*\s*do \{\s*flushPracticeAgain\.current = false;\s*for \(const meta of pendingPracticeUploads\(\)\)/.test(app) &&
+      app.includes("if (navigator.locks) await navigator.locks.request('dsim-practice-upload', drain);\n      else await drain();"));
+  check('NET-7: ...and skips a run another tab names as sent, mark or no mark',
+    app.includes('if (sent.has(sentName(meta.id))) continue;') && app.includes('navigator.locks?.request(sentName(meta.id), () => new Promise<never>(() => {}));'));
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+}
+
+/**
+ * ROOMS BY CODE AND BY LINK: a code nobody has open is said rather than opened empty, a room is made with
+ * its settings, and its address brings this tab back but asks anybody else first (docs/area/netcode.md,
+ * ROOM LINKS; the server's own refusal is run through its real door in workersmoke "mustExist").
+ */
+{
+  const link = await import('../src/ui/roomLinkRules');
+  const J = (x: unknown): string => JSON.stringify(x);
+  const lob = readFileSync('src/ui/Lobby.tsx', 'utf8').replace(/\r\n/g, '\n');
+  const appSrc = readFileSync('src/ui/App.tsx', 'utf8').replace(/\r\n/g, '\n');
+  const seat = (id: string) => ({ clientId: id }) as unknown as import('../src/net/protocol').LobbyPlayer;
+
+  // ONLINE-1 (`lobbyClient.ts` reads `import.meta.env`, so its frame is pinned here and run in workersmoke)
+  check('room links: a given code must exist only until the room has answered; a reconnect may make it again',
+    /\(mustExist && this\.clientId === '' \? \{ mustExist: true \} : \{\}\)/.test(readFileSync('src/net/lobbyClient.ts', 'utf8')) &&
+      /if \(!r && msg\.mustExist === true\) \{\s*send\(\{ t: 'error', code: 'no_room'/.test(readFileSync('server/index.ts', 'utf8')));
+  const by = link.madeByMyJoin;
+  check('room links: an older server’s empty room is known by its first roster (alone, host, nobody watching)',
+    by([seat('me')], 'me', 0, 'me') && !by([seat('me')], 'me', 1, 'me') && !by([seat('me'), seat('b')], 'me', 0, 'me') &&
+      !by([seat('me')], 'b', 0, 'me') && !by([], '', 0, ''));
+  check('room links: a typed code, a Browse row and a link are looked for; an invite and a challenge are not',
+    (appSrc.match(/find: true \}/g) ?? []).length === 4 && // a link, twice: opened from outside, and from inside a room
+      /setPendingAutoJoin\(\{ room: invite\.room, config, region: invite\.region \?\? undefined \}\)/.test(appSrc) &&
+      /const find = findRef\.current && !adopted && !lanActive\(\) && !group && !how\.inRoom && keptRef\.current\?\.code !== roomCode;/.test(lob));
+  check('⚠️ room links: so is the code a duo-record partner types', /findRef\.current = true;\n    join\(c\);/.test(lob));
+  check('room links: the “No room” card offers to make it, with its settings',
+    /errorCode === 'no_room' \?[\s\S]{0,900}makeRoom\(code\);[\s\S]{0,80}Make a room with this code/.test(lob));
+
+  // ONLINE-2 and ONLINE-10: every ordinary room this screen can open carries settings
+  check('room links: a challenge, an invite and TRY AGAIN send the room’s settings, the last known ones first',
+    /const shape = creatingRef\.current \|\| \(autoEntry && config\.kind === 'versus' && !find && !group && !lanActive\(\)\);/.test(lob) &&
+      /settings: kept\s*\? kept\s*: shape\s*\? coerceRoomSettings\(/.test(lob) &&
+      /keptRef\.current = \{ code: roomCode, settings: set \};/.test(lob) &&
+      /creatingRef\.current = !isRecord && \(serverRooms2 \|\| !lanActive\(\)\);/.test(lob) &&
+      /if \(set && was && joined && madeByMyJoin\([^\n]*\n\s*lobby\.roomSettings\(\{ perAlliance: was\.perAlliance, teamSwitch: was\.teamSwitch \}\);/.test(lob));
+
+  // UI-3
+  const screenSrc = readFileSync('src/ui/RoomScreen.tsx', 'utf8');
+  const phoneSrc = readFileSync('src/ui/PhoneRoom.tsx', 'utf8');
+  check('room links: no code and nothing to copy until the room has answered',
+    /code="" \/\/ held back/.test(lob) && /\{props\.code && \(\s*<button[^>]*onClick=\{props\.onCopy\}/.test(screenSrc) &&
+      /\{props\.code && \(\s*<button[^>]*onClick=\{props\.onCopy\}/.test(phoneSrc));
+
+  // ONLINE-4: the address
+  const R = ['iad', 'lhr'];
+  const p = (h: string) => J(link.parseRoomHash(h, R));
+  check('room links: the address round-trips with and without a region, and an unknown region is left out',
+    p(link.roomHash('bcd234', 'lhr')) === J({ code: 'BCD234', region: 'lhr' }) && p(link.roomHash('BCD234')) === J({ code: 'BCD234' }) &&
+      p('#syd-BCD234') === J({ code: 'BCD234' }));
+  check('room links: another fragment is not a room',
+    ['', '#', '#standing', '#tab=users', '#BCD23', '#BCD2345', '#OOOOOO', '#iad-abc123'].every((h) => link.parseRoomHash(h, R) === null));
+  const mark = { code: 'BCD234', at: 1_000_000, name: 'Alice' };
+  const fresh = (at: number, m: unknown = mark, code = 'BCD234') => link.freshMark(m, code, at) !== null;
+  check('room links: only this tab’s own room of the last ten minutes opens by itself; a link or an old session asks',
+    fresh(1_000_000) && fresh(1_000_000 + 9 * 60_000) && !fresh(1_000_000 + 10 * 60_000) && !fresh(999_999) &&
+      !fresh(1_000_000, null) && !fresh(1_000_000, {}) && !fresh(1_000_000, mark, 'BCD235'));
+  check('room links: the code goes in the fragment only, and every in-app way out (a match start, Leave) drops it',
+    /`\$\{origin\}\/\$\{game\}\/lobby\$\{roomHash\(code, region\)\}`/.test(readFileSync('src/ui/roomLink.ts', 'utf8')) &&
+      /setRoomAsk\(null\);\n    dropRoomAddress\(\);[\s\S]{0,700}pushRoute\(url\)/.test(appSrc));
+  check('⚠️ room links: signing in sends the auth server no room code, and the seat’s secret is kept out of what waits for the way back',
+    !/callbackURL: window\.location\.href/.test(readFileSync('src/ui/AuthPanel.tsx', 'utf8')) &&
+      /const mark = shown\?\.note && \{ \.\.\.shown\.note, seat: null, at: Date\.now\(\) \};/.test(readFileSync('src/ui/roomLink.ts', 'utf8')));
+  check('⚠️ room links: another room’s link opened in a room asks before anything is left',
+    /const here = link && backToRoomAddress\(\);\s*if \(link && here\) \{\s*setRoomSwitch\([^\n]*\n\s*return;/.test(appSrc));
+}
+
+/**
+ * ROOMS: A BLIP, KICK AND BAN, WHO IS AWAY (NET-2, ONLINE-3, ONLINE-5, ONLINE-6, ONLINE-8). The rules over
+ * real sockets, addresses and accounts included, are `npm run test:workers` ("kick:").
+ */
+{
+  const { indexCategory } = await import('../src/net/startRoles');
+  // these two read `import.meta.env`, which only a bundler defines
+  const dir = mkdtempSync(joinPath(tmpdir(), 'dsim-lobby-'));
+  const { pathToFileURL } = await import('node:url');
+  const { build } = await import('esbuild');
+  await build({ entryPoints: ['src/net/lobbyClient.ts', 'src/net/serverSession.ts'], bundle: true, platform: 'node', format: 'esm', outdir: dir, outExtension: { '.js': '.mjs' }, define: { 'import.meta.env': '{}' }, loader: { '.wasm': 'binary' }, logLevel: 'silent' });
+  const { LobbyClient } = (await import(pathToFileURL(joinPath(dir, 'lobbyClient.mjs')).href)) as typeof import('../src/net/lobbyClient');
+  const { ServerSession } = (await import(pathToFileURL(joinPath(dir, 'serverSession.mjs')).href)) as typeof import('../src/net/serverSession');
+  rmSync(dir, { recursive: true, force: true });
+  type Frame = Record<string, any>;
+  class Tx {
+    isOpen = true;
+    sent: Frame[] = [];
+    msg: (d: string) => void = () => {};
+    reopen: () => void = () => {};
+    send(d: string): void { if (this.isOpen) this.sent.push(JSON.parse(d)); }
+    onMessage(cb: (d: string) => void): void { this.msg = cb; }
+    onOpen(cb: () => void): void { cb(); }
+    onReopen(cb: () => void): void { this.reopen = cb; }
+    onDown(): void {}
+    onFail(): void {}
+    close(): void { this.isOpen = false; }
+    say(m: Frame): void { this.msg(JSON.stringify(m)); }
+    last(t: string): Frame | undefined { return this.sent.filter((f) => f.t === t).at(-1); }
+  }
+  const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
+  const me = { name: 'Alice', teamName: '', teamNumber: 1, alliance: 'blue' as const, startIndex: 0, ready: false, spec: { ...DEFAULT_SPEC, name: 'Old' }, assists: DEFAULT_ASSISTS };
+  const asked = PROTO.coerceRoomSettings('versus', undefined, { preset: 'casual-2v2' });
+  const setup = async (kick: boolean): Promise<{ tx: Tx; lob: InstanceType<typeof LobbyClient> }> => {
+    const tx = new Tx();
+    const lob = new LobbyClient(tx as never);
+    lob.join('ABCDEF', me, { kind: 'versus', settings: asked }, undefined, true);
+    await tick();
+    tx.say({ t: 'welcome', clientId: 'a', seatToken: 'tok' });
+    lob.update({ spec: { ...DEFAULT_SPEC, name: 'New' }, ready: true });
+    tx.say({ t: 'roster', hostId: 'a', players: [{ ...me, clientId: 'a', alliance: 'red', startIndex: 1 }], settings: { ...asked, preset: 'custom', perAlliance: { red: 3, blue: 1 } }, ...(kick ? { kick: true } : {}) });
+    return { tx, lob };
+  };
+  {
+    const { tx, lob } = await setup(false);
+    tx.isOpen = false;
+    lob.update({ name: 'Al' }); // changed while offline
+    tx.isOpen = true;
+    tx.sent = [];
+    tx.reopen();
+    await tick();
+    const j = tx.last('join');
+    check('⚠️ room blip: a reconnect joins with the robot, side, start and name we have now, not the ones we joined with',
+      j?.player.spec.name === 'New' && j.player.alliance === 'red' && j.player.startIndex === 1 && j.player.name === 'Al' && j.player.ready === false && !j.anySide, JSON.stringify([j?.player.spec.name, j?.player.alliance, j?.player.startIndex]));
+    check('room blip: ...and with the room’s settings as they are now', j?.config.settings.perAlliance.red === 3);
+  }
+  {
+    const { tx, lob } = await setup(true);
+    tx.isOpen = false;
+    lob.update({ startIndex: 2 });
+    lob.roomSettings({ teamSwitch: false });
+    for (let i = 0; i < 3; i++) lob.addBot('easy', 'red');
+    tx.isOpen = true;
+    tx.sent = [];
+    tx.reopen();
+    await tick();
+    const r = tx.last('rejoin');
+    check('⚠️ room blip: a room that holds the seat is asked for it back, not joined again', r?.clientId === 'a' && r.seatToken === 'tok' && !tx.last('join'));
+    tx.say({ t: 'rejoined', ok: true });
+    tx.say({ t: 'roster', hostId: 'a', players: [{ ...me, clientId: 'a' }], settings: asked, kick: true });
+    check('⚠️ room blip: what was changed while offline is sent: our own start, and the host’s settings', tx.last('update')?.patch.startIndex === 2 && tx.last('roomSettings')?.patch.teamSwitch === false);
+    check('⚠️ room blip: + Bot pressed while offline adds no bots later', !tx.last('addBot'));
+    tx.sent = [];
+    tx.say({ t: 'rejoined', ok: false });
+    await tick();
+    check('room blip: a seat that is gone is joined for again', tx.last('join')?.player.startIndex !== undefined);
+    tx.say({ t: 'error', code: 'kicked', message: 'x' });
+    tx.sent = [];
+    tx.reopen();
+    await tick();
+    check('⚠️ kick: a player who was put out does not join again by itself', tx.sent.length === 0, JSON.stringify(tx.sent.map((f) => f.t)));
+  }
+
+  // ---- the room ----
+  const rm = (lan = false): { room: Room; got: Record<string, Frame[]>; add: (id: string, key: number, start?: number) => void } => {
+    const got: Record<string, Frame[]> = {};
+    const room = new Room('kick', () => {}, { kind: 'versus', game: 'decode', settings: asked });
+    if (lan) room.reserveHost('h');
+    const add = (id: string, key: number, start = 0): void => {
+      got[id] = [];
+      room.add({ id, send: (m) => got[id].push(m as Frame), player: { ...me, name: id, clientId: id, alliance: 'red', startIndex: start }, connected: true, disconnectAt: 0, caps: CLIENT_CAPS, budgetKey: key });
+    };
+    return { room, got, add };
+  };
+  const roster = (f: Frame[]): Frame => f.filter((m) => m.t === 'roster').at(-1)!;
+  {
+    const { room, got, add } = rm();
+    add('h', 1); add('g', 2);
+    room.onMessage('g', { t: 'removeMember', id: 'h', ban: true });
+    room.onMessage('h', { t: 'removeMember', id: 'g', ban: true });
+    add('g2', 2);
+    check('⚠️ ban: the host’s ban puts a player out for as long as the room lasts, and nobody else’s does',
+      roster(got.h).players.length === 1 && got.g.at(-1)?.code === 'banned' && got.g2.map((m) => m.code).join() === 'banned');
+    const lan = rm(true);
+    lan.add('h', 1); lan.add('g', 2);
+    lan.room.onMessage('h', { t: 'removeMember', id: 'g', ban: true });
+    check('ban: a tab-hosted LAN room offers neither button and does neither', !roster(lan.got.h).kick && roster(lan.got.h).players.length === 2 && roster(got.h).kick === true);
+    room.detach('h', undefined, true); lan.room.detach('g'); lan.room.detach('h');
+  }
+  {
+    const { room, got, add } = rm();
+    add('h', 1); add('g', 2);
+    room.detach('g', undefined, false, true);
+    const row = roster(got.h).players.find((p: Frame) => p.clientId === 'g');
+    check('⚠️ away: a driver who dropped is on everybody else’s roster as away', row?.away === true && row.ready === false);
+    room.detach('h', undefined, true);
+    room.abandonSlot('g', got.g.find((m) => m.t === 'welcome')!.seatToken);
+  }
+  {
+    // THE HOST RELOADS (1001): the crown waits for them, and goes on if they do not come back
+    const { room, got, add } = rm();
+    add('h', 1); add('g', 2);
+    const inside = room as unknown as { clients: Map<string, Client>; checkGrace(): void };
+    const token = got.h.find((m) => m.t === 'welcome')!.seatToken;
+    room.detach('h', undefined, false, false);
+    const kept = roster(got.g).hostId;
+    const back = room.reattach('h', () => {}, undefined, undefined, token, false, undefined, true) !== null && roster(got.g).hostId === 'h';
+    room.detach('h', undefined, false, false);
+    inside.clients.get('h')!.disconnectAt -= 11_000;
+    inside.checkGrace();
+    const after = roster(got.g).hostId;
+    check('⚠️ away: a host who reloads is still the host, and one who does not come back in 10 s is not', kept === 'h' && back && after === 'g', JSON.stringify([kept, back, after]));
+    add('n', 3);
+    room.detach('n', undefined, false, false);
+    check('away: anybody else who reloads leaves the lobby at once, as before', roster(got.g).players.length === 1);
+    room.detach('g', undefined, true);
+  }
+  {
+    // A BAN OF A GUEST'S NETWORK LEAVES A TEAMMATE ON IT IN THEIR SEAT, AND A RELOAD DOES NOT COST THEM IT
+    const { room, got, add } = rm();
+    add('h', 1); add('g', 2); add('mate', 2);
+    const inside = room as unknown as { clients: Map<string, Client>; checkGrace(): void };
+    const token = got.mate.find((m) => m.t === 'welcome')!.seatToken;
+    room.onMessage('h', { t: 'removeMember', id: 'g', ban: true });
+    room.detach('mate', undefined, false, false);
+    const back = room.reattach('mate', () => {}, undefined, undefined, token, false, undefined, true, 2) !== null;
+    room.detach('mate', undefined, false, false);
+    const seat = inside.clients.get('mate');
+    if (seat) seat.disconnectAt -= 11_000;
+    inside.checkGrace();
+    check('⚠️ ban: somebody left in their seat by a ban of their network keeps it through a reload, for 10 s', back && roster(got.h).players.length === 1);
+    room.detach('h', undefined, true);
+    const phone = readFileSync('src/ui/PhoneRoom.tsx', 'utf8');
+    check('ban: a phone offers no Ban on an activity’s guest either', /if \(p\.account \|\| props\.guestBan !== false\) add\('ban'/.test(phone));
+  }
+  {
+    // in a match, the tag goes when nobody is coming back to that robot any more
+    const { room, got, add } = rm();
+    add('h', 1); add('g', 2);
+    for (const id of ['g', 'h']) room.onMessage(id, { t: 'update', patch: { ready: true } });
+    room.onMessage('h', { t: 'start' });
+    room.detach('g', undefined, false, true);
+    const held = roster(got.h).away?.length;
+    const inside = room as unknown as { clients: Map<string, Client>; checkGrace(): void };
+    inside.clients.get('g')!.disconnectAt = Date.now() - 60_000;
+    inside.checkGrace();
+    check('⚠️ away: a driver whose seat was given up in a match is no longer reconnecting', held === 1 && roster(got.h).away?.length === 0, JSON.stringify([held, roster(got.h).away]));
+    room.detach('h', undefined, true);
+  }
+  {
+    // an activity's guests all reach the server from Discord's address
+    const { room, got, add } = rm();
+    room.group = 'activity';
+    add('h', 1); add('g', 2); add('g2', 2);
+    room.onMessage('h', { t: 'removeMember', id: 'g', ban: true });
+    check('⚠️ ban: a guest in a Discord activity cannot be banned, only kicked', roster(got.h).players.length === 3 && /kicked, but not banned/.test(got.h.at(-1)?.message));
+    room.onMessage('h', { t: 'removeMember', id: 'g' });
+    check('ban: ...and a kick puts out that one', roster(got.h).players.length === 2 && got.g.at(-1)?.code === 'kicked');
+    room.detach('g2', undefined, true); room.detach('h', undefined, true);
+  }
+  {
+    const tx = new Tx();
+    const s = new ServerSession(tx as never, false, { seed: 1, setups: [], yourRobotId: 0, drivers: [{ robotId: 1, name: 'Bob' }] } as never, 'a', 'ABCDEF');
+    const before = s.driverName(1);
+    tx.say({ t: 'roster', hostId: 'a', players: [], away: [1] });
+    const during = s.driverName(1);
+    tx.say({ t: 'roster', hostId: 'a', players: [], away: [] });
+    check('⚠️ away: the name over a dropped driver’s robot says so until they are back', before === 'Bob' && during === 'Bob (reconnecting)' && s.driverName(1) === 'Bob', String(during));
+  }
+  {
+    // two on one side share its two roles: a partner arriving changes the first one's
+    const { room, got, add } = rm();
+    const far = Array.from({ length: 6 }, (_, i) => i).filter((i) => indexCategory(i, 'decode') !== indexCategory(0, 'decode'))[0];
+    const cleared: boolean[] = [];
+    for (const start of [0, far]) {
+      const r = rm();
+      r.add('h', 1, start);
+      r.room.onMessage('h', { t: 'update', patch: { ready: true } });
+      const was = roster(r.got.h).players[0].ready;
+      r.add('g', 2, start);
+      cleared.push(was && !roster(r.got.h).players[0].ready);
+      r.room.detach('g', undefined, true); r.room.detach('h', undefined, true);
+    }
+    check('⚠️ ready: it is cleared for the player whose role a joining partner changed, and for no other', cleared.filter(Boolean).length === 1, JSON.stringify(cleared));
+    add('h', 1);
+    check('bots: a bot is "Medium bot" on the roster', /name: botName\(b\.tier\)/.test(readFileSync('server/room.ts', 'utf8')) && got.h.length > 0);
+    room.detach('h', undefined, true);
+  }
+  const lobbySrc = readFileSync('src/ui/Lobby.tsx', 'utf8');
+  check('⚠️ room blip: the bar says it is reconnecting, and READY and START wait',
+    /const startWarn = slowConnect \? RECONNECTING/.test(lobbySrc) && /disabled: slowConnect \|\| \(!startLegal/.test(lobbySrc) && /disabled: slowConnect \|\| !canStart/.test(lobbySrc));
+  check('results: an auto-only match drops the later periods’ empty rows', /if \(hud\.autoOnly\) sections = sections\.filter/.test(readFileSync('src/ui/Results.tsx', 'utf8')));
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURES`);

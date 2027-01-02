@@ -451,7 +451,9 @@
 }
 
 /* ---- app surface + top bar ------------------------------------------- */
+/* what the keyboard reaches is scrolled clear of the bar, which stays on top */
 .ds-app {
+  scroll-padding-top: calc(var(--ds-bar-h) + var(--ds-s-3));
   /* the app shell is the scroll container (html/body are overflow:hidden for the
      full-screen game canvas), so shell screens taller than the viewport scroll.
      `dvh` matches what html/body/#root now use — see the note there: with `vh` this
@@ -2474,6 +2476,7 @@ button.ds-key:where(:not(:disabled)):active,
   letter-spacing: var(--ds-track-tight);
   margin: 0 0 8px;
   text-wrap: balance;
+  overflow-wrap: anywhere; /* a player's name can be 24 letters with no space */
 }
 .ds-h2 {
   font-size: var(--ds-t-h2);
@@ -2746,6 +2749,9 @@ button.ds-key:where(:not(:disabled)):active,
 .ds-solosetup > .ds-panel + .ds-panel,
 .ds-popup > .ds-panel + .ds-panel {
   margin-top: 0;
+}
+.ds-popup > .ds-panel {
+  flex-shrink: 0; /* the popup scrolls; a panel that shrank hid its own foot */
 }
 /* ...and the trailing half, because the sibling rule above only fires when a panel is
    followed by ANOTHER panel. In Career the practice-replay panel is followed by the
@@ -7045,7 +7051,7 @@ button.bb-cell:where(:not(:disabled)):active {
   }
   .contrib-name,
   .contrib-user,
-  .ds-hint a {
+  .ds-hint a:not(.md-link) {
     min-height: 32px;
     display: inline-flex;
     align-items: center;
@@ -7099,6 +7105,8 @@ button.bb-cell:where(:not(:disabled)):active {
    paragraph above it — inline-block gives it its own box. */
 a.ds-cta {
   display: inline-block;
+  /* a stack stretches it, and an anchor's text does not centre itself as a button's does */
+  text-align: center;
   text-decoration: none;
 }
 .ds-cta:disabled {
@@ -7250,6 +7258,9 @@ a.ds-cta {
 .ds-bind-label {
   color: var(--ds-mut);
   font-size: var(--ds-t-sm);
+}
+.ds-bind-warn {
+  display: block;
 }
 .ds-keys {
   display: flex;
@@ -9497,13 +9508,6 @@ body:has(.ds-tut-quiet.open, .ds-tut.done) .ds-queuechip {
   color: var(--ds-ink);
 }
 
-/* ── THE STAR REWARD HINT (`ui/StarReward.tsx`) ─────────────────────────────────────────────
-   Linked GitHub but no star: one quiet sentence, no emphasis. The reward itself, when there is
-   one, is the claim dialog's (`.rw-*` below). */
-.star-reward .ds-hint {
-  margin: 0;
-}
-
 /* ====================================================================================
    BADGES — `src/ui/BadgeMark.tsx`, `src/badges.ts` (0048). A SIBLING of `.sup-badge`, told
    apart from it by SHAPE: a crest for the ranked podium, a bookmark ribbon for the record
@@ -9819,6 +9823,11 @@ body:has(.ds-tut-quiet.open, .ds-tut.done) .ds-queuechip {
   font-weight: 700;
   line-height: var(--ds-lh-tight);
   color: var(--ds-ink);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* rewards waiting: the award hue as the panel's whole border — a tone, not a one-side stripe (20-05) */
 .ds-panel.appr-unclaimed {

@@ -41,6 +41,10 @@ and then the code. **`uiaudit`** is what actually enforces both, as ratchets.
   steal code in `assignKey` / `assignPadBind` is still there and still tested, but the screen
   only calls it once the bind is free. Everything below that says "steals" describes those
   model functions, not what the player sees.
+  ⚠️ **CTRL, CMD AND THE WINDOWS KEY CANNOT BE NEWLY BOUND** (`keyWarning`, owner 2026-12-30), on the web
+  and the desktop: W drives, and no page can stop Ctrl+W from closing its tab. The capture refuses them
+  the way it refuses a taken key, armed and in red, with the reason. A bind saved before the rule still
+  loads and still works, and its row shows the same reason in `--ds-warn` under the action's name.
   **THE 3D VIEW KEYS ARE BINDINGS** (`VIEW_ACTIONS`: `viewToggle` T, `cameraCycle` L,
   `eyeUp` I, `eyeDown` O; BIOBUZZ-only, keyboard-only, on a "3D view" card in the BIOBUZZ
   scope). They were hard-coded in `graphics/viewKey.ts` and `scene/renderScene.ts`, missing from
@@ -877,11 +881,16 @@ worktree that did it; frame sheets in HANDOFF's 2026-11-02 section).
   screen (faded out, hidden, off screen, or under the stage) for 3 s it finishes the shell's
   fades, removes a boot screen that never left and resets the scroll; 2 s later, still blank, it
   goes Home, once per page. Both log a warning (`[app]`, `[shell]`). Smoke: "blank page:".
-  **A physics engine that does not load is a card too** (`StartFailed`, `AppBoundary.tsx`): nothing
-  mounts until `initPhysics()` answers, so a rejection (a browser or mode that refuses WebAssembly) left
-  the boot screen up for good, with no message and nothing to press. `main.tsx` handles the rejection:
-  `bootFailed` mounts the card (named cause, one Reload button) and the boot screen fades off it like
-  off any first screen; a site closed in the meantime still gets the closed screen first. Smoke: "boot:".
+  **A physics engine that does not load is a card too** (`ENGINE_FAILED`, `AppBoundary.tsx`). Pages open
+  without the 2D engine: `main.tsx` starts `initPhysics()` at boot and waits for nothing, and `GameView`
+  waits for it before it builds a controller, behind the loading screen. A failure is a card over the
+  field with Try again and Menu (a replay's is on its page); the loader forgets a failed load, so Try
+  again asks for it again. Safari and older Firefox keep a failed `import()` for the life of the page, so a
+  second failure offers Reload the page instead (`engineRetry`, `engineGate.tsx`). A record run waits before
+  it dials. **No seat without the engine** (`useEngineGate`): the ranked queue, and creating, joining and
+  readying up in a room (an invite, a LAN room, Discord), hold their button until it is in and say why when it
+  failed. Watching goes on, and so does a player already called (ranked, a competition match) or rejoining:
+  `GameView` keeps trying. Esc and a Leave button work on the loading screen from its first frame. Smoke: "boot:" and "engine:".
 - ⚠️ **THE FIRST PLAY CLICK** (owner, same day: "Extreme lag when clicking play for the first time").
   Profiled: every card on Play carries a BIOBUZZ 3D picture, made on first sight, and with no builder
   turntable to borrow the batch made a scene of its own at the PLAYER's tier. On Ultra that scene built
@@ -1336,6 +1345,7 @@ Its own guide: [tutorial.md](tutorial.md).
   top of a stack). A scrim takes no `onClick` of its own: a bare one also fires on a drag out of the
   card. `useDialog(onClose, false)` keeps the scrim inert (`AuthPanel` once something is typed, and the
   report forms).
+- **A ROOM THAT LOST ITS CONNECTION SAYS SO** (`RECONNECTING`, `Lobby.tsx`): the bar's line, with READY and START off, from the socket closing or the browser's `offline`. Your own setup stays editable and is sent on the way back; "+ Bot" waits. A dropped player's chip reads RECONNECTING to everyone else. **Kick** acts at once; **Ban** asks first (`BanDialog`), because a guest's covers their network; in a Discord activity a guest has no Ban. On a phone both are in the player's sheet.
 - ⚠️ **ONE ESCAPE, ONE SURFACE** (`src/ui/useEscape.ts`, 2026-11-18). Every enabled `useEscape` is on
   one stack and a press runs the LAST one alone. Each call used to add its own `window` listener and
   all of them ran, so the Escape that closed the friends sheet also left the room, the ranked screen,
@@ -1390,7 +1400,8 @@ phone: `docs/mobile-ui-guidelines.md`.
   out, so the exceptions are a list (`mustSave`): a plain-http LAN host (Android cannot save one), the
   Discord activity, the desktop shell, a VR headset, crawlers, and `openWithoutSaving`: the legal pages
   and every address a sign-in email or Google returns to. **A new sign-in return address goes there.**
-  Windows touch laptops are not touch devices here.
+  Windows touch laptops are not touch devices here. A ROOM LINK is not an exception: the save screen names the
+  code to type in the app, which opens on Home without the link's address.
 - **BACK ON EVERY PHONE PAGE IS HOME** (owner, twice, 2026-12-26), wherever it was opened from: menus, Modes,
   another player, a replay (`phoneBack`). Never the page or section before it.
 - **ONE LOOK FOR TABS ON A PHONE** (owner, 2026-12-26): the side tabs (`.ph-rail-tabs`), `.ph-seg`, and any `.ds-seg` or
@@ -1516,8 +1527,10 @@ phone: `docs/mobile-ui-guidelines.md`.
   `decodesim.phoneSetup.v1` to `done`, or it lands here and not on Play.
   `setupStore.ts` writes `pending` on that first load, because settings are saved on the first render
   and a reload would otherwise look like a returning player. A pick applies at once.
-  The pictures are `public/setup/<game>-game.webp` and one for each camera (`-auto`, `-driver`, `-chase`), from
-  real matches: retake them when a field changes.
+  Each camera's picture (`public/setup/<game>-auto.webp`, `-driver`, `-chase`) is from a real match. "Pick a game" has
+  `<game>-game.webp`, near square, and `-game-wide.webp` for the strip a card is under 721px: `scripts/setup-art/` stages
+  them with the games' own renderers. Retake them when a field changes: `npm run dev`, open
+  `/scripts/setup-art/index.html` on a computer with a graphics card, and click each to save it into `public/setup/`.
 - **THE EVENT LOG SHOWS ONE FOUL LINE, on every device** (`src/toastFeed.ts`, owner 2026-12-26: "foul/penalty
   notifications flood the screen"): your own side first, then the most serious, and a repeat counts up in place. Three
   lines in all, two on a phone, pinned ones included and never cut. A screen reader hears it once. The foul chip, the
@@ -1677,7 +1690,7 @@ phone: `docs/mobile-ui-guidelines.md`.
     search and the filter line are each behind one button, and the history table drops its floor.
   **`?mock=1` on a DEV build** fills Latest records from `recordsFeedMock.ts`; the admin harness seeds a
   20-row DECODE solo board for layout work.
-- **BROWSE ROOMS: ONE CONTROL PER ROW, TWO BUTTONS TO HOST, ONE BOX FOR A CODE (2026-11-04, owner playtest; rebuilt the same day as the one-screen room, `docs/rooms-redesign.md`).** A row is a single button: **Join →** while a seat is free, **Spectate →** when the room is full or in its match (the row names which, and how many watch). There is no Watch button on entry. The header's **Private room** and **Public room** buttons (owner ruling: they stay, before a room is made) each CREATE the room and open it, one click, no dialog and no form (`Lobby.create`, created once the server's caps are known so it gets its settings); Play's **New room** does the same, Private. The name is the account's (or the last one used), the region the player's own, the shape a 2v2. **Join with a code** is the one code box (the old Watch-a-custom-room box is gone): a code into a full or playing room watches. A typed code names no kind, so it is joined as an ordinary room and, when the server answers "different game mode", goes again on the Duo record screen (`retriesAsRecord`, `onRecordCode`); that screen's own entry still has **New room | Have a code**, because a record partner has no browser to go to. A friend's custom room (`spectateRoom` with a bare code) is watched through the Lobby, so a lobby shows its room instead of nothing.
+- **BROWSE ROOMS: ONE CONTROL PER ROW, TWO BUTTONS TO HOST, ONE BOX FOR A CODE (2026-11-04, owner playtest; rebuilt the same day as the one-screen room, `docs/rooms-redesign.md`).** A row is a single button: **Join →** while a seat is free, **Spectate →** when the room is full or in its match (the row names which, and how many watch). There is no Watch button on entry. The header's **Private room** and **Public room** buttons (owner ruling: they stay, before a room is made) each CREATE the room and open it, one click, no dialog and no form (`Lobby.create`, created once the server's caps are known so it gets its settings); Play's **New room** does the same, Private. The name is the account's (or the last one used), the region the player's own, the shape a 2v2. **Join with a code** is the one code box (the old Watch-a-custom-room box is gone): a code into a full or playing room watches, and one nobody has open says so, with **Make a room with this code**. A room shows its code, **Copy code** and **Copy link** only once the server has answered. A typed code names no kind, so it is joined as an ordinary room and, when the server answers "different game mode", goes again on the Duo record screen (`retriesAsRecord`, `onRecordCode`); that screen's own entry still has **New room | Have a code**, because a record partner has no browser to go to. A friend's custom room (`spectateRoom` with a bare code) is watched through the Lobby, so a lobby shows its room instead of nothing.
 - **THE ONE-SCREEN ROOM (`RoomScreen.tsx`, `room.css`; 2026-11-04).** Height binds, so it is a grid of four rows inside the window (head, a notice line, the seats, a pinned bar): RED seats | room panel | BLUE seats on a desktop, one column with the bar still pinned under 760 px. READY sits at y=702 at 1366×768 (it was 1089, below the fold) and 725 at 390×844 (1802). ⚠️ **NOTHING MOVES ON A ROOM EVENT**: a side draws every seat it has, open ones included (`seatMap`), so a join or a leave swaps a card's content in place; a seat card is one height in every state, its alliance stripe an inset shadow; the notice line, each side's note line and the bar's second line keep their height while empty; the bar keeps the height its buttons give it for a watcher who has none; START sits LEFT of READY, so a crown arriving never moves READY (on a phone the two share the width); the title reserves "Private room"'s width so the code beside it holds when the host switches. `DSIM_ROOM=only npm run shiftaudit` holds all of it (a watcher joining and leaving, READY, the Setup drawer, the crown). **Moves**: an open seat's **Take seat** (a watcher's, or a driver's where drivers pick a side), drawn at once (`PendingSeat`) and put back with a line on that side if the room does not make it; **Watch** in the Spectators box (not in a record run, a LAN room or an activity: `canWatch`; the host's is off until another driver is there to take the room over, `watchBlocked`). On a `'rooms3'` server both are the `seat` message on the same socket; an older server gets the old reconnect. With **Drivers pick a side** the host moves bots only (`hostMoveOffered`, and `Room.moveMember` refuses a human); **Host places drivers** adds drag between the columns and a Move button. Bots are seated from an open seat's **+ Bot** and moved or removed on their own card, whose **Setup** opens the same drawer for that bot: difficulty, the start editor (`startEditorFor`, the player's own) and preloaded POLLEN (`'botSetup'` servers; an older one re-tiers on the card). A card under about 270 px says "Blue" for "Move to blue", so three buttons fit it. The Close/Far swap is on your card. **The Setup drawer** holds the start position, the robot and (signed out, or in an activity) your name; it opens FIRST for a nameless activity player, where the "You" card above the roster used to be. **Spectators** are listed by name with a count of 8; a watcher's match HUD has no YOU, no "Click the field to drive", no robot card and no my-alliance highlight (`HudSnapshot.spectator`). After a match every member sees **BACK TO ROOM** and the countdown (`returnIn`); a watcher comes back as one (`lobby.spectator`, `LobbyClient.resumeWatching`, with the roster the match's session kept). Six fixed reactions show as a 3 s bubble on the sender's card. The decisions are `src/ui/lobbyRules.ts` ("rooms:", "spectate:", "move lock:", "shrink:", "rooms3:" in `scripts/smoke.ts`).
 - ⚠️ **IMPORTED ROBOTS IN A ROOM: THE THREE CONTROLS** (2026-11-26; the rules and the wire are
   `docs/area/robot-import.md` "Relayed to a room" and `netcode.md`; only the surfaces are here).
@@ -1734,7 +1747,7 @@ phone: `docs/mobile-ui-guidelines.md`.
     fails on a panel or a number that turns back.
   - Lengths, score final to live actions: a match 5.5 to 6.2 s (a close one is held 0.6 s before its last line),
     practice against bots 2.7 s, a run alone 2.6 s, a best 3.2 s. The first number of a match and the total of a run
-    land on the strike in `match_result.wav` (1.35 s).
+    land on the strike in `match_result.mp3` (1.35 s).
   - ⚠️ **It says only what is true.** The bright chord is the viewer's own win (or a watcher's). PERSONAL BEST in
     practice is `practiceBestBefore` (`net/practiceRuns.ts`): net points, same game, physics, run length and sim. The
     first run of a kind beats nothing and says nothing. A 0 says MATCH OVER, with no hit, light or sound.

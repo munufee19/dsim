@@ -150,10 +150,11 @@
  *                the same file statically (their bundles carry it), so only the client's copy is lazy.
  *                Matched by FILENAME.
  *   setup      — first-time setup (`FirstSetup-*.js`), once per device.
- *   other      — everything else. In practice this is empty: `@dimforge/rapier2d-compat` is a
- *                STATIC import (`src/sim/physicsEngine.ts`), so the 2D physics engine lives
- *                inside `main` already and always has (that is existing, unchanged behavior,
- *                not something this audit needs to gate) — CSS/fonts/images are not `.js`/
+ *   physics2d  — RAPIER 2D (`rapier2d-*.js`, 2026-12-30), behind `src/sim/rapier2d.ts` and reached only
+ *                by `initPhysics()`'s `import()`. Every page starts it, none waits for it. Matched by
+ *                FILENAME, before the 3D engine's content markers. ⚠️ A static import of the package
+ *                folds it back into `main`.
+ *   other      — everything else. In practice this is empty. CSS/fonts/images are not `.js`/
  *                `.wasm` and are never read here at all.
  * A `.wasm` file's bytes are checked as a byte string (ASCII substrings survive a raw
  * buffer scan regardless of the surrounding binary), and its FILENAME is checked too —
@@ -163,6 +164,7 @@
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { join } from 'node:path';
+import { zenithMissing } from './zenith-fallback.mjs';
 
 // `BUNDLE_DIST` points the audit at another build: `scripts/robot-import/bundle.mjs` builds one
 // with the importer reachable, before the editor that will reach it exists.
@@ -224,6 +226,7 @@ function routeFor(file, buf) {
   const base = file;
   if (/^index-[^/]*\.js$/.test(base)) return 'main';
   if (/^hostWorker-[^/]*\.js$/.test(base)) return 'hostWorker';
+  if (/^rapier2d-[^/]*\.js$/.test(base)) return 'physics2d';
   // THE PACE WORKER (`src/ui/pace/paceWorker.ts`): re-simulates a reference replay into the
   // pace curve. It carries the whole server-safe sim, like the LAN host worker, and is fetched
   // only when a pace is on and its curve is not already stored on the device.
@@ -612,7 +615,14 @@ const BASELINE = {
   // 2026-12-28: 1134.4 -> 1156.3 (+21.9), MEASURED: the tutorial work, which is both games' lessons, the marker
   // drawn on the field and the card. Against alpha's own two figures above the same build is +21.8 and +21.9, so
   // none of it is drift. Measured on a build without Zenith: measure it again on one that has it.
-  main: { gzip: 1156.3 * 1000 },
+  // 2026-12-30: 1134.4 -> 504.91 (-629.5), MEASURED: the 2D physics engine left for its own chunk (`physics2d`),
+  // fetched behind the page instead of before it.
+  // The two together, MEASURED on the merged build: 528.6.
+  // 2027-01-02: 528.6 -> 535.44, MEASURED with Zenith: PRs 140 to 148 merged (room links, kick and ban, held seats, ties).
+  main: { gzip: 535.44 * 1000 },
+  // 2026-12-30: NEW, MEASURED: Rapier 2D (`rapier2d-*.js`). Unchanged bytes keep their name, so a deploy no longer
+  // sends it again; the two sim workers import the same file.
+  physics2d: { gzip: 626.57 * 1000 },
   // 2026-12-28: NEW, MEASURED: first-time setup, fetched once by a device that has never opened DSIM.
   setup: { gzip: 2.9 * 1000 },
   // 2026-12-26: NEW, MEASURED: the winter decor's components. Its stylesheet is a lazy file beside it (2 KB), and the
@@ -638,13 +648,17 @@ const BASELINE = {
   // alpha build (`VITE_APP_CHANNEL=alpha`) carries it again and measures about 23 KB higher.
   // 2026-12-28: 818.82 -> 835.38, RAISED: the BIOBUZZ rules it hosts, `SIM_PATCH` 12 to 23 (open intakes, sandbox robots,
   // build limits, folded starts). The last patch is 0.2 KB of it. Nothing new is imported.
-  hostWorker: { gzip: 835.38 * 1000 },
+  // 2026-12-30: 835.38 -> 207.39 (-627.99), MEASURED without Zenith on both sides (788.63 -> 160.64): the 2D engine is
+  // the shared `physics2d` file now.
+  // 2027-01-02: 207.39 -> 211.98, RAISED: kick, ban, held seats and the robot door in the shared `room.ts`. Nothing new is imported.
+  hostWorker: { gzip: 211.98 * 1000 },
   // 2026-10-07: NEW, MEASURED. `paceWorker-*.js` (see the route table): the server-safe sim and
   // Rapier 2D, the replay player and the curve. The same weight as the LAN host's sim, and like it
   // fetched only by somebody who uses it: a player with a pace on whose curve is not yet stored.
   // 2026-12-26: 725.11 -> 739.65 (+14.54), MEASURED: 13.38 of drift already there, +1.16 the wide sandbox
   // ranges in the sim it carries.
-  paceWorker: { gzip: 739.65 * 1000 },
+  // 2026-12-30: 739.65 -> 121.35, MEASURED: the 2D engine is the shared `physics2d` file now.
+  paceWorker: { gzip: 121.35 * 1000 },
   // 2026-10-04: 1125.06 -> 1147.60 (+22.54), MEASURED. 22.26 of it was already on alpha
   // (e5c3f6a8 builds 1147.32, 0.24 under the tolerance edge); the side-roller import fix
   // (`SIM_PATCH` 6: `bbImportClipReach`, the patch flag threaded through the 3D compound) is the
@@ -1183,6 +1197,10 @@ console.log();
 
 let failed = 0;
 let ratcheted = 0;
+// without the private Zenith packages these routes build from stand-ins and are smaller: not a
+// shrink to lock in, since it would fail every build that has the packages. Growth still fails.
+const zenithRoutes = zenithMissing().length ? ['autos', 'hostWorker'] : [];
+if (zenithRoutes.length) console.log(`Zenith is not installed: not checking ${zenithRoutes.join(' and ')} for shrinkage.`);
 for (const [route, base] of Object.entries(BASELINE)) {
   const entries = byRoute.get(route) ?? [];
   const totalGzip = entries.reduce((sum, e) => sum + e.gzip, 0);
@@ -1196,7 +1214,7 @@ for (const [route, base] of Object.entries(BASELINE)) {
   }
   const tolerance = Math.max(base.gzip * 0.02, 4 * 1000);
   const over = totalGzip > base.gzip + tolerance;
-  const under = totalGzip < base.gzip * 0.95;
+  const under = totalGzip < base.gzip * 0.95 && !zenithRoutes.includes(route);
   const state = over ? 'FAIL' : under ? 'IMPROVED' : 'ok';
   if (over) failed++;
   if (under) ratcheted++;

@@ -142,6 +142,22 @@ canonicalizes `pathname + search` on mount, so anything put there is stripped.
   leaves an opaque-id row (suspension deadline, standing score, lock — no reason text, no PII)
   only when there is a sanction to carry, `getSuspension` / `getStanding` answer from it while
   no profile exists, and `ensureProfile` re-applies and deletes it when the profile is re-created.
+  The same row carries a supporter's UNUSED PAID MONTHS (0067): the end date and which payments pay for
+  it, so a payment refunded after the deletion gives none back. `clearSpentRows` drops both once
+  the date passes (boot, and hourly while anybody is on).
+- ⚠️ **A DELETED PLAYER'S MATCHES BELONG TO A STAND-IN, AND A STAND-IN IS NOBODY.** `deleteAccount` moves
+  the seats (and the rating charges and refunds, stripped to the points) to a `profiles` row
+  `deleted:<random>`, "Deleted player", no username, one per deletion. The opponent keeps "300 – 250" and
+  the act still recalculates. **Any new read that lists, counts, finds or opens players off `profiles` or
+  `match_participants` leaves it out with `isStandIn` / `NOT_STAND_IN`**, and a read that prints a match
+  shows `shownId`, never the row's own id. ⚠️ **It locks in the order every other writer does** (one
+  deletion at a time, the rating and standing tables whole, the profile), so a new transaction that writes a
+  rating or a standing and a row pointing at the profile takes the rating or standing row first. A save it
+  overtakes, or that deadlocks, is run again (`onProfiles`, `server/persist.ts`). Deletions queue in the process
+  before they take a connection, and one that waits 5 seconds for a lock throws `DeletionBusy`, whose
+  sentence the player reads. `scripts/dbrace.ts` runs them against each other on a
+  local Postgres. A duo record goes to the partner. What is kept is listed in
+  `src/legalText.ts` and the delete panel: change them together.
 - **The other four things a moderator can now do**, all on the account panel, all audited:
   **clear an abusive @username** (`clearUsername` — CLEARED, not set, so the account goes back
   through `UsernameGate` and the moderator is not choosing somebody's permanent public name);
@@ -181,6 +197,16 @@ canonicalizes `pathname + search` on mount, so anything put there is stripped.
 
 ### Names, reports, the boot and account deletion (merge audit, 2026-11-26)
 
+- **LINKING GITHUB OR DISCORD ENDS ON THE ACCOUNT PAGE** (`server/oauthLink.ts`, `/api/link/*`). The
+  signed `state` is keyed from that provider's client secret, so any machine reads it and a deploy does not
+  break a link in progress. The callback links nothing: it sends the browser to `/account` with the code and
+  state in the fragment, the first script in `index.html` takes them out of the address, and `LinkedAccounts`
+  posts them to `finish`, which requires the signed-in account to be the one that started. Signed out, or a
+  different account: a sentence and no link. ⚠️ **Website first, then the server.** An old server links in
+  its callback and the new page still words `?link=ok`; a new server with an old page shows "Couldn’t finish
+  linking" and links nothing. A link started before this deploy and finished after it is refused once.
+  ⚠️ **`APP_ORIGIN` IS REQUIRED**: unset, there is no known site to finish on, so the callback carries no code
+  or state, links nothing and logs `[link] APP_ORIGIN is not set`.
 - ⚠️ **THE HOSTED MODERATION BUDGET HAS TWO POOLS AND TWO BEHAVIOURS** (`server/moderation.ts`). The
   provider key's rate limit is one counter of 300 calls a minute. A PUBLIC probe
   (`moderateName(raw, { probe: true })`, used only by the unauthenticated `GET /api/username-available`)
@@ -197,10 +223,18 @@ canonicalizes `pathname + search` on mount, so anything put there is stripped.
   account name went public. It goes through `firstHandle` now, which fails CLOSED to "Player": an address,
   a refused name, or one nobody could check. The hosted model's own `flagged` also misses one-word
   spellings, so a hate score of 0.25 refuses too (`HATE_REFUSE`, measured over every live name).
+- ⚠️ **ONE NAME CLEANER, `cleanName` (`src/sim/cleanName.ts`), BEFORE ANY LENGTH CHECK.** Account, sign-up,
+  admin rename, guest, watcher, robot (`coerceSpec`), team and competition names all go through it: no
+  invisible, control or direction characters, and at least one visible one. A new door that stores or shows a
+  name calls it too. Do not swap it for `\p{C}`: that breaks emoji families, Persian and Hindi. A joiner or an
+  emoji selector stays only where it does something (`KEPT`), and the word list reads a name without any.
 - **THE LIST REACHES OLD NAMES ONLY THROUGH THE SWEEP** (`server/db/nameSweep.ts`,
   `POST /api/admin/name-sweep`, admin or `ADMIN_SECRET`): a dry run lists the stored display names,
-  usernames and record robot / team names the list refuses; `apply=1` renames, clears and rewrites them,
-  audited. Local list only, and never automatic: a person reads the dry run first. Run it after every
+  usernames and record robot / team names the list refuses, and the names holding characters `cleanName`
+  removes; `apply=1` renames, clears and rewrites them, audited. A hidden-character name becomes its
+  cleaned self, or the @username (else "Player") when under two characters are left. `shared: true` means
+  another account already shows the new name: the rename still happens, because display names are not unique.
+  An @username is never set. Local list only, and never automatic: a person reads the dry run first. Run it after every
   change to `MODERATION_BLOCKLIST`. Stored replays are cleaned as they are read (`cleanStoredSpec`).
 - ⚠️ **A `-word` ENTRY IS AN EXCEPTION** (a given name containing a starred word). A server older than
   2026-12-24 reads it as a word to BLOCK: deploy the code first, then set the list.
@@ -556,8 +590,8 @@ your opponent can defeat is not one. The consequence is real and intended: almos
 public, and the account toggle says so in its own copy rather than letting somebody infer it
 from a switch.
 ⚠️ **UNANIMITY IS OVER THE ROSTER, NOT OVER THE ROWS THAT SURVIVE.** `match_participants` holds a
-row only for an AUTHED player (`persistMatch` drops the rest) and cascades away with a deleted
-profile, so "every row says yes" is NOT "everyone who played said yes". A 1v1 against a
+row only for an AUTHED player (`persistMatch` drops the rest), and a deleted player's stand-in never
+opts in, so "every row says yes" is NOT "everyone who played said yes". A 1v1 against a
 signed-out opponent stores ONE row, and publishing on that row alone publishes a match against
 somebody who was never asked and has no account to ask with. So the count is checked against what
 `matches.mode` says the roster was — `ROSTER_SIZE`, 2 for a 1v1 and 4 for a 2v2 — and short of
@@ -580,7 +614,8 @@ BOTH alliances (vs a guest, alone, two accounts on one side), and a room that ha
 wrote nothing. So the game never reached anyone's history. Now only a RANKED room needs both
 sides. A custom one writes its row whatever the roster, and a bot room (`MatchOutcome.bots`)
 does too but credits no `user_activity`. The Career panel's "Ranked W–L" is `m.ranked` only,
-so these add no free wins. A short roster never goes public (see UNANIMITY above), so a
+so these add no free wins. A TIE is `won` null (0068): played, and neither a win nor a loss, so count
+losses as `not won`, never as played minus wins. A short roster never goes public (see UNANIMITY above), so a
 one-sided game is watchable by its players and staff only.
 **THE RECORDS FEED (`GET /api/records/recent?window&game`, 2026-10-10).** New No.1s and top-3 scores of the
 CURRENT season, solo and duo, over `day` / `week` / `month` / `season`. A run is an entry when it was its
@@ -890,6 +925,15 @@ and refuses any group that puts two of them on opposite alliances (`friendsOppos
 `bestSplit` prefers a clash-free split, and a group with none is skipped). Cost: two friends
 alone in one bucket cannot match each other and wait for a third player. **`partySize` (2) is load-bearing** — the members enqueue seconds apart, and
 without it the first arrival reads as a complete unit and is swallowed by an open group.
+**A party is one bucket** (`bucketKey`: season, site, build): when a member arrives in another one than its mate,
+queued or in a match being written, `enqueue` takes both out and tells both what to do. The client learns of a new build within two minutes
+(`src/net/version.ts`), so after a deploy this is a refresh, and the open queue already splits the same way.
+**A player who leaves while the match is being WRITTEN is not in it**: `assign` checks the `staging` map after
+the write and, when a member is gone, deletes the row, sends nobody, and `restoreGroup` puts the rest back in
+their places. **A cancel that crosses `matchAssigned`** takes the match back if nobody has claimed its row
+(`Matchmaker.cancel`, the same delete-returning as a room's claim, so only one of them gets it), once per account per
+ten minutes. The others get `match_gone` at the room's door and search again: they are not re-queued, because their
+clients have already closed the queue. A socket that only closes, or a player who never comes, is still a no-show.
 **The token is VERIFIED, never trusted** (`challengeParty` → `verifyParty`): it resolves
 against the real challenge row and only answers for an account named on it, so two clients
 can't agree on a string and stage themselves a rated match, and a guessed token can't join a
@@ -908,6 +952,14 @@ NOTE `enqueue` matches synchronously but STAGES asynchronously; assertions must 
 microtask flush. Rated friend games are farmable by a colluding pair and deliberately
 unmitigated (as chess.com), except that a rated 1v1 challenge takes no margin multiplier
 (below); damp repeat-opponent deltas in `ranked.ts` if it shows up.
+
+**FRIEND REQUESTS HAVE A LIMIT (0070).** 50 waiting at once per sender (`FRIEND_REQUESTS_MAX`), and a
+declined one cannot reach the same player again for 30 days (`friend_declines`). ⚠️ **The sender must not
+be able to tell**: a declined request stays in their Sent list, answers "Request already sent.", can be
+cancelled and sent again, and counts towards the 50, like one nobody has answered, for as long as they
+leave it there. `clearSpentRows` deletes one that is 30 days old AND cancelled. So anything that
+shows or counts a sender's requests reads `OUTGOING_SQL`, never `friend_requests` alone. If the player
+who declined adds the sender while it is there, they are friends at once.
 
 **RATING ADJUSTMENTS AND 2v2 BALANCE (2026-09-27, owner-approved, NO ranked reset).** Plain
 Glicko-2 with one game per rating period had three measured failures, and each fix is applied
@@ -982,7 +1034,10 @@ to decide on.
   the log, so every match finished before it is in it and one finishing during it waits and rates
   on top; it rewrites boards (never games), snapshots, every match's before/after and stamp,
   stores the overwritten values in `rating_recalcs.backup`, and sends `rating.recalculated` to
-  each player whose rating moved, all in that one transaction. A second run is a no-op.
+  each player whose rating moved, all in that one transaction. A second run is a no-op. A deleted
+  player's stand-in is rated against and its match rows are rewritten, but it has no board, snapshot or
+  notice. A match that lost a player before stand-ins existed (0067) is a `problem`, and its act stays
+  refused.
 - **Placement is per mode: 10 games for 1v1, 7 for 2v2** (`RANKED_PLACEMENT`, owner
   2026-10-03), for the live board, the profile rank, the in-match "?" and the act podium.
   Archived seasons keep 5 (`boardMinGames`, from each game's live season that day: DECODE 7,

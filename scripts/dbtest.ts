@@ -47,9 +47,22 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
  */
 process.env.MODERATION_API_KEY = 'dbtest';
 process.env.MODERATION_API_URL = 'http://moderation.invalid/v1/moderations';
+// no cap: this suite names more accounts a minute than any server does
+process.env.MODERATION_MAX_PER_MINUTE = '0';
 // the local list too, in a made-up vocabulary (never a real word: server/blocklist.ts)
 process.env.MODERATION_BLOCKLIST = '*quaffle, -quafflebury';
-globalThis.fetch = (async (_url: unknown, init: { body: string }) => ({
+// ...and accounts that can sign in: the last block signs its own tokens, and plays the provider a link goes to
+process.env.NEON_AUTH_JWKS_URL = 'http://auth.invalid/jwks.json';
+const answers = new Map<string, unknown>();
+/** one key for the whole run: `server/auth.ts` keeps the first set it reads */
+let signer: Promise<CryptoKey> | undefined;
+const signKey = () => (signer ??= (async () => {
+  const { exportJWK, generateKeyPair } = await import('jose');
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  answers.set('http://auth.invalid/jwks.json', { keys: [{ ...(await exportJWK(publicKey)), alg: 'RS256', use: 'sig', kid: 'k' }] });
+  return privateKey;
+})());
+globalThis.fetch = (async (url: unknown, init: { body: string }) => answers.has(String(url)) ? { ok: true, status: 200, json: async () => answers.get(String(url)) } : ({
   ok: true,
   json: async () => ({
     results: [{ flagged: String((JSON.parse(init.body) as { input: string }).input).includes('SLUR') }],
@@ -73,8 +86,15 @@ function check(name: string, ok: boolean, detail = ''): void {
  * `on conflict` / `where claimed_by is null` clauses are what make that safe, and
  * the tests below at least prove those clauses do what they claim in sequence.
  */
+/** one query to answer late: the first that `match` accepts waits for `until` */
+let slow: { match: (text: string, params: unknown[]) => boolean; until: Promise<void> } | null = null;
 function adapt(db: PGlite): DbPool {
   const query = async (text: string, params: unknown[] = []) => {
+    if (slow?.match(text, params)) {
+      const { until } = slow;
+      slow = null;
+      await until;
+    }
     // PGlite's `query` is the extended (prepared-statement) protocol, which
     // refuses more than one command per call — and a migration file is dozens.
     // `exec` is the simple protocol and takes the whole script; it cannot bind
@@ -270,7 +290,7 @@ async function main(): Promise<void> {
     email: 'payer@example.com',
     months: 1,
   });
-  await db.query(`update kofi_payments set claimed_by = null, auto_claimed = false where message_id = 'msg-4'`);
+  await db.query(`update kofi_payments set claimed_by = null, claimed_at = null, auto_claimed = false where message_id = 'msg-4'`);
   const hijack = await repo.claimKofiPayment('user-b', 'txn-4');
   check(
     'claim: an email already linked elsewhere cannot be re-linked to a second account',
@@ -1242,6 +1262,9 @@ async function main(): Promise<void> {
   check('delete: the payment SURVIVES (financial history outlives the account)', !!pay);
   check('delete: but the payer email is scrubbed (personal data)', pay.email === null);
   check('delete: and the claim is unlinked by the FK', pay.claimed_by === null);
+  const respent = await repo.claimKofiPayment('user-b', 'txn-c');
+  check('delete: the payment stays claimed', respent.outcome === 'already-claimed', respent.outcome);
+  check('delete: ...and nothing more is granted', !(await repo.getSupporter('user-b')).supporter);
 
   // ------------------------------------------------------ misscore reports ----
   /**
@@ -2427,9 +2450,9 @@ async function main(): Promise<void> {
       await db.query<{ n: number }>(`select count(*)::int as n from match_participants where match_id = $1`, [vsMatch])
     ).rows[0].n;
     check(
-      'delete: the co-participant keeps their seat in the shared history',
-      seats === 1,
-      `seats=${seats} (vs-a cascaded, vs-b stayed)`,
+      'delete: the co-participant keeps their seat in the shared history, and the other side of it',
+      seats === 2,
+      `seats=${seats} (vs-a's went to a stand-in, vs-b stayed)`,
     );
   }
 
@@ -2628,12 +2651,12 @@ async function main(): Promise<void> {
         after.corrections[0].adminId === 'admin-1',
       JSON.stringify(after?.corrections[0]),
     );
-    // a TIE is `won = false` on both sides, which is what the sim records too
+    // a TIE is `won = null` on both sides (0068): neither a win nor a loss
     await repo.correctMatchScore(String(mid), { red: 55, blue: 55 }, 'admin-1');
     const tied = await repo.matchScoreDetail(String(mid));
     check(
-      'score edit: a tie leaves nobody marked as the winner',
-      tied?.participants.every((x) => x.won === false) === true,
+      'score edit: a tie leaves nobody marked as the winner, or the loser',
+      tied?.participants.every((x) => x.won === null) === true,
     );
     check('score edit: ...and both corrections are on the record', tied?.corrections.length === 2);
     check(
@@ -5898,11 +5921,11 @@ async function main(): Promise<void> {
      * and a live provider round trip, none of which this suite has. What is actually at risk
      * is somebody deleting either half while tidying — a reachable `runStarSweep` call, and
      * the `try` around it, since the link is already COMMITTED by then and a GitHub outage
-     * must not turn a good link into `?link=error` and send somebody round OAuth again.
+     * must not turn a good link into an error and send somebody round OAuth again.
      */
     const apiSrc = readFileSync(join(ROOT, 'server/api.ts'), 'utf8');
     const cb = apiSrc.slice(apiSrc.indexOf('const linked = await linkProvider('));
-    const onLink = cb.slice(0, cb.indexOf('return back(linked'));
+    const onLink = cb.slice(0, cb.indexOf('if (!linked) return json(409'));
     check('⚠️ link: a completed GitHub link sweeps IMMEDIATELY — an hourly timer is the bug',
       /runStarSweep\(/.test(onLink), onLink.length ? 'found the callback' : 'CALLBACK NOT FOUND');
     check('...and the sweep is wrapped, so a GitHub outage cannot fail a link already committed',
@@ -7248,6 +7271,7 @@ async function main(): Promise<void> {
     const rq = await quals(run.id);
     await post(run.slug, 'match', org, { action: 'call', match: rq[0]?.id });
     await db.query(`update competition_matches set called_at = now() - interval '20 minutes' where id = $1`, [rq[0]?.id ?? 0]);
+    Object.assign(C._test.runnerUp, { last: Date.now(), since: 0 }); // the server was up for all of it
     const pass1 = await C.runnerPass();
     m = await match(rq[0]?.id ?? 0);
     check('competition: the runner returns a call nobody joined to the schedule',
@@ -7646,8 +7670,10 @@ async function main(): Promise<void> {
       JSON.stringify(disc));
     const nameA = kRows.get(A)?.name ?? 'CMK';
     const k4Before = await match(K4.id);
+    // a call both of that alliance missed, for the names by position
+    await cdb.addLog(kid, 'system', 'match.uncalled', { match: K4.id, why: 'noshow', who: [kRows.get(partner4)?.name, nameA], whoEntries: [partner4, A] }, false);
     check('competition rp: a no-show forfeit’s public note names the alliance, not the driver',
-      /^(Red|Blue) did not ready up in time\.$/.test(k4Before.note ?? '') && !k4Before.note?.includes('CMK-P'), JSON.stringify(k4Before.note));
+      /^(Red|Blue) did not connect\.$/.test(k4Before.note ?? '') && !k4Before.note?.includes('CMK-P'), JSON.stringify(k4Before.note));
     await repo.deleteAccount(kUser(A));
     const lines = (await db.query<{ kind: string; data: Record<string, unknown> }>(
       `select kind, data from competition_log where competition_id = $1`, [kid])).rows;
@@ -7656,18 +7682,20 @@ async function main(): Promise<void> {
       `select note, call_note from competition_matches where competition_id = $1`, [kid])).rows
       .filter((x) => `${x.note ?? ''} ${x.call_note ?? ''}`.includes(nameA));
     const k4Line = lines.find((l) => l.kind === 'match.forfeit' && l.data.match === K4.id)?.data ?? {};
-    const k4Who = (Array.isArray(k4Line.who) ? k4Line.who : []) as string[];
-    const k4Ids = (Array.isArray(k4Line.whoEntries) ? k4Line.whoEntries : []) as number[];
+    const k4Both = lines.find((l) => l.kind === 'match.uncalled' && l.data.match === K4.id && (l.data.who as string[]).length === 2)?.data ?? {};
+    const k4Who = (Array.isArray(k4Both.who) ? k4Both.who : []) as string[];
+    const k4Ids = (Array.isArray(k4Both.whoEntries) ? k4Both.whoEntries : []) as number[];
     check('competition rp: deleting the account replaces its entry’s name on every log line about it (cards, forfeits, resets, a failed call)',
       lines.some((l) => l.kind === 'match.card' && l.data.entry === A && l.data.name === 'Deleted account') &&
-        JSON.stringify(k4Line.dq) === '["Deleted account"]' && k4Line.why === 'unready' &&
+        JSON.stringify(k4Line.dq) === '["Deleted account"]' && k4Line.why === 'noshow' &&
+        JSON.stringify(k4Line.who) === '["Deleted account"]' &&
         k4Who.length === 2 && k4Ids.length === 2 && k4Who[k4Ids.indexOf(A)] === 'Deleted account' &&
         k4Who[k4Ids.indexOf(partner4)] === kRows.get(partner4)?.name &&
         stillNamed.length === 0 && kNotes.length === 0,
       JSON.stringify({ named: stillNamed.map((l) => [l.kind, l.data]), notes: kNotes, k4Line }));
     const k4Text = logLine('match.forfeit', k4Line) ?? '';
     check('competition rp: ...and the failed call still reads as a sentence, the deleted name included',
-      k4Text.includes('Deleted account') && k4Text.endsWith('did not ready up in time.') && !k4Text.includes(nameA), k4Text);
+      k4Text.includes('Deleted account') && k4Text.endsWith('did not connect.') && !k4Text.includes(nameA), k4Text);
     check('competition rp: the page never carries the account ids a log line is about',
       (await detail(K, null)).log.every((l) => !('users' in l.data)) && (await detail(K, org)).log.every((l) => !('users' in l.data)) &&
         lines.some((l) => Array.isArray(l.data.users)));
@@ -8437,6 +8465,29 @@ async function main(): Promise<void> {
     await db2.close();
   }
 
+  // ------------------------------------------------ a ranked match called off while it was being written
+  {
+    const { Matchmaker } = await import('../server/matchmaking');
+    const { sanitizePlayer } = await import('../src/net/sanitize');
+    const rows = async () => (await db.query<{ n: number }>(`select count(*)::int as n from pending_matches`)).rows[0].n;
+    const before = await rows();
+    let clock = 0;
+    const mm = new Matchmaker({ now: () => (clock += 2000) }); // the real reads and the real pending_matches write
+    const sent: Record<string, string[]> = { a: [], b: [] };
+    const seat = (id: string) => ({
+      id, userId: `mm-${id}`, mode: '1v1' as const, homeRegion: 'iad', accessMs: 10, enqueuedAt: 0, expandBumps: 0,
+      player: sanitizePlayer({ name: id }), send: (m: { t: string }) => void sent[id].push(m.t),
+    });
+    mm.enqueue(seat('a'));
+    mm.enqueue(seat('b'));
+    const paired = mm.queueSizes()['1v1'] === 0;
+    mm.remove('a');
+    for (let i = 0; i < 100 && mm.queueSizes()['1v1'] === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    check('⚠️ matchmaker/db: a cancel while the match is being written leaves no row, and the other player is searching again',
+      paired && (await rows()) === before && mm.queueSizes()['1v1'] === 1 && !sent.a.includes('matchAssigned') && !sent.b.includes('matchAssigned'),
+      JSON.stringify([paired, await rows(), sent]));
+  }
+
   // ------------------------------------------------ names: sign-up and the stored-name sweep
   {
     const { sweepNames } = await import('../server/db/nameSweep');
@@ -8477,6 +8528,37 @@ async function main(): Promise<void> {
     check('sweep: every change is in the audit log with the old name', log.length === 3 && log.some((l) => l.detail.from === 'quaffle king') && log.some((l) => l.detail.from === 'xxquaffle1'), JSON.stringify(log));
     const again = await sweepNames({ apply: true, adminId: 'mod' });
     check('sweep: a second run finds nothing', again.accounts.length === 0 && again.recordNames.length === 0 && again.recordRows === 0);
+
+    // names with characters nobody can see, from before `cleanName`
+    await repo.ensureProfile('nm-blank', '\u200b\u3164');
+    check('names: a sign-up name with nothing visible in it is stored as Player', (await handleOf('nm-blank')) === 'Player');
+    await repo.ensureProfile('nm-first', 'x\u200bAnn Two');
+    check('names: ...and one with hidden characters is stored without them', (await handleOf('nm-first')) === 'xAnn Two');
+    const put = (id: string, handle: string, username: string | null = null) =>
+      db.query(`insert into profiles (user_id, handle, username) values ($1, $2, $3)`, [id, handle, username]);
+    await put('hid-copy', 'Ann\u200b Quafflebury');
+    await put('hid-user', '\u200b\u200b', 'hidname');
+    await put('hid-none', '\u202e');
+    await put('hid-turn', '\u202eTurned');
+    await put('hid-emoji', '👨‍👩‍👧 fam');
+    await put('hid-space', 'Two  Spaces ');
+    await db.query(
+      `insert into records (user_id, mode, drivetrain, score, balance_version, config)
+       values ('hid-emoji', 'solo', 'mecanum', 5, 1, $1::jsonb)`,
+      [JSON.stringify({ spec: { name: '\u200b\u200b', teamName: 'Hid\u200bden', width: 17 } })],
+    );
+    const hidDry = await sweepNames({ apply: false, adminId: 'mod' });
+    const row = (id: string) => hidDry.accounts.find((a) => a.userId === id);
+    check('sweep: a dry run says what each hidden-character name becomes, and leaves emoji and spaces alone',
+      hidDry.accounts.length === 4 && row('hid-turn')?.to === 'Turned' && row('hid-user')?.to === 'hidname' && row('hid-none')?.to === 'Player', JSON.stringify(hidDry.accounts));
+    check('sweep: ...says when another account already shows the name, and still makes the change',
+      row('hid-copy')?.to === 'Ann Quafflebury' && row('hid-copy')?.shared === true && row('hid-turn')?.shared === false && (await handleOf('hid-copy')) === 'Ann\u200b Quafflebury');
+    check('sweep: ...and lists the record names it would fix', JSON.stringify(hidDry.recordFixes?.map((f) => f.to).sort()) === '["","Hidden"]', JSON.stringify(hidDry.recordFixes));
+    const hidDone = await sweepNames({ apply: true, adminId: 'mod' });
+    const hidSpec = (await db.query<{ config: { spec: Record<string, unknown> } }>(`select config from records where user_id = 'hid-emoji'`)).rows[0].config.spec;
+    check('sweep: applying it writes exactly that', (await handleOf('hid-copy')) === 'Ann Quafflebury' && (await handleOf('hid-none')) === 'Player' && hidDone.recordRows === 2 &&
+      hidSpec.teamName === 'Hidden' && hidSpec.name !== '\u200b\u200b' && !!hidSpec.name && hidSpec.width === 17, JSON.stringify(hidSpec));
+    check('sweep: ...and a second run finds nothing', (await sweepNames({ apply: false, adminId: 'mod' })).accounts.length === 0);
   }
 
   // ------------------------------------------------ the cloud watch (server/watch.ts)
@@ -8598,6 +8680,1202 @@ async function main(): Promise<void> {
     delete process.env.WATCH_TOKEN;
     delete process.env.WATCH_SUMMARY_TOKEN;
     http.close();
+  }
+
+  /* ---- WHAT A DELETION KEEPS, TIES, DUO HISTORY, DECLINES (0067 to 0070) ---------------------------
+     A ranked act is played through the real `persistVersusMatch`, then accounts of every kind leave
+     it. Each deletion is judged by the WHOLE DATABASE before and after (`dump`): a row that changed
+     must be about the account that left, its stand-in, its matches' replays or its payments. */
+  {
+    const { persistVersusMatch } = await import('../server/ranked');
+    const { recalcAct } = await import('../server/ratingRecalc');
+    const { sweepNames } = await import('../server/db/nameSweep');
+    const { DEFAULT_SPEC, DEFAULT_ASSISTS } = await import('../src/sim/spawn');
+    const all = async <T = Record<string, unknown>>(sql: string, args: unknown[] = []): Promise<T[]> => (await db.query<T>(sql, args)).rows;
+    const G = 'biobuzz' as const;
+    const S = 990;
+    await repo.ensureSeason(S, G, 12);
+    repo.clearActCache();
+    // an act of its own: the one above ends on a rating nothing explains
+    await db.query(`update seasons set act = 12, started_at = now() - interval '2 days' where game = $1 and balance_version = $2`, [G, S]);
+    await db.query(`update standing_events set at = at - interval '9 days' where game = $1`, [G]); // the last act's charges, before this one
+    const act = await repo.actFor(G);
+    const people = ['dk-a', 'dk-b', 'dk-c', 'dk-d', 'dk-gone', 'dk-mate', 'dk-ban', 'dk-live', 'dk-comp'];
+    for (const u of people) {
+      await repo.ensureProfile(u, u);
+      await repo.setUsername(u, u.replace('-', '_'));
+    }
+    let clock = 0;
+    const play = async (red: string[], blue: string[], sr: number, sb: number, opt: { ranked?: boolean; daysAgo?: number } = {}): Promise<string> => {
+      const score = { red: sr, blue: sb };
+      const part = (id: string, alliance: 'red' | 'blue') => ({
+        clientId: id, userId: id, handle: id, alliance, drivetrain: 'tank' as const, score: score[alliance], spec: DEFAULT_SPEC, assists: DEFAULT_ASSISTS,
+      });
+      const ranked = opt.ranked ?? true;
+      const replay = { format: 2 as const, balanceVersion: 4, sim: 2, game: G, mode: 'match' as const, seed: ++clock, ticks: 60, setups: [] as never[], tracks: {} };
+      const out = {
+        game: G, config: { kind: 'versus' as const }, ranked, mode: red.length > 1 ? ('2v2' as const) : ('1v1' as const),
+        result: { score, foulPoints: { red: 0, blue: 0 }, hash: 0, ticks: 60 }, replay,
+        participants: [...red.map((x) => part(x, 'red')), ...blue.map((x) => part(x, 'blue'))],
+      };
+      const ids: { matchId?: string } = {};
+      await persistVersusMatch(out.participants as never, out as never, S, await repo.saveReplay(replay, S, G), ranked, G, ids);
+      await db.query(`update matches set created_at = now() - interval '1 day' + $2 * interval '1 minute' where id = $1`, [ids.matchId, clock]);
+      return ids.matchId!;
+    };
+
+    // ---- a tie
+    const tieId = await play(['dk-a'], ['dk-b'], 200, 200);
+    const tieRows = await all<{ won: boolean | null }>(`select won from match_participants where match_id = $1`, [tieId]);
+    check('tie: a drawn ranked match is stored as neither won nor lost', tieRows.length === 2 && tieRows.every((r) => r.won === null), JSON.stringify(tieRows));
+    const lossId = await play(['dk-a'], ['dk-b'], 100, 300);
+    const st = (await repo.getUserStats('dk-a', S, G)).match;
+    check('tie: ...counted as played, and as neither a win nor a loss', st.played === 2 && st.wins === 0 && st.losses === 1, JSON.stringify(st));
+    const only = async (result: string) => (await repo.userMatchHistory('dk-a', { balanceVersion: S, game: G, result })).rows.map((r) => r.id);
+    check('tie: ...and in the history under All, not under Losses or Wins',
+      (await only('loss')).join() === lossId && (await only('win')).length === 0 && (await only('all')).includes(tieId));
+    {
+      // the backfill, over rows stored the old way: a tie, a loss, and a match with one side left
+      await db.query(`update match_participants set won = false where match_id = $1`, [tieId]);
+      const half = String(await repo.saveMatch('1v1', S, null as unknown as string, false, G));
+      await repo.addMatchParticipant({ matchId: half, userId: 'dk-c', alliance: 'red', drivetrain: 'tank', score: 5, won: false, ratingBefore: null, ratingAfter: null });
+      const sql = readFileSync(join(ROOT, 'server/db/migrations/0069_match_ties_backfill.sql'), 'utf8');
+      const others = `select md5(string_agg(t::text, '|' order by match_id, user_id)) as h from match_participants t where match_id <> $1
+        and not exists (select 1 from match_participants o where o.match_id = t.match_id and o.alliance <> t.alliance and o.score = t.score)`;
+      const was = (await all<{ h: string }>(others, [tieId]))[0].h;
+      await db.exec(sql);
+      await db.exec(sql);
+      const now = await all<{ won: boolean | null }>(`select won from match_participants where match_id = $1`, [tieId]);
+      check('tie: the backfill (0069) turns a stored tie into one, twice over, and touches no match that is not one',
+        now.every((r) => r.won === null) && (await all<{ h: string }>(others, [tieId]))[0].h === was, JSON.stringify(now));
+      await db.query(`delete from matches where id = $1`, [half]);
+    }
+
+    // ---- the act everybody leaves
+    const goneWon = await play(['dk-a'], ['dk-gone'], 300, 250);
+    await play(['dk-gone'], ['dk-b'], 100, 300);
+    // a leaving charge on the one who will go: its later matches start from the lower rating
+    const ch = await repo.chargeRatingForBehaviour('dk-gone', '1v1', act, 10, 400, G);
+    await db.query(
+      `insert into standing_events (user_id, kind, points, score_after, rating_charge, game, mode, room_code, note, at)
+       values ('dk-gone', 'leave', 10, 90, $1, $2, '1v1', 'ROOMX', 'free text', now() - interval '1 day' + $3 * interval '1 minute' + interval '30 seconds')`,
+      [ch.before - ch.after, G, clock]);
+    await play(['dk-a', 'dk-b'], ['dk-c', 'dk-gone'], 200, 220);
+    await play(['dk-c'], ['dk-gone'], 90, 40);
+    await play(['dk-b'], ['dk-mate'], 120, 80);
+    await play(['dk-d'], ['dk-ban'], 60, 50);
+    await play(['dk-comp'], ['dk-d'], 90, 50);
+    await play(['dk-gone'], ['dk-a'], 200, 150);
+    await play(['dk-c'], ['dk-live'], 90, 50);
+    const base = await recalcAct({ game: G, apply: false, adminId: 't' });
+    check('deletion: (setup) the act recalculates before anybody leaves', ch.before > ch.after && base.validation.ok, JSON.stringify(base.validation));
+
+    // ---- duo records, each seat
+    const duoRun = async (user: string, partner: string, score: number) => {
+      const replayId = await repo.saveReplay({ format: 2, balanceVersion: 4, sim: 2, game: G, mode: 'match', seed: score, ticks: 60, setups: [] as never[], tracks: {} } as never, S, G);
+      const id = await repo.submitRecord({
+        userId: user, partnerId: partner, mode: 'duo', drivetrain: 'tank', score, balanceVersion: S, replayId, game: G, physics: '3d',
+        config: { spec: { ...DEFAULT_SPEC, name: `${user} bot` }, assists: DEFAULT_ASSISTS, partnerSpec: { ...DEFAULT_SPEC, name: `${partner} bot` }, partnerAssists: { ...DEFAULT_ASSISTS } },
+      } as never);
+      return { id: String(id), replayId };
+    };
+    const owned = await duoRun('dk-gone', 'dk-mate', 500);
+    const seated = await duoRun('dk-b', 'dk-gone', 400);
+    const duoOf = async (u: string) => (await repo.userMatchHistory(u, { balanceVersion: S, game: G, type: 'duo' })).rows;
+    const mateSaw = await duoOf('dk-mate');
+    check('duo history: the second driver has the run, with its replay and both names, first driver first',
+      mateSaw.length === 1 && mateSaw[0].id === owned.id && mateSaw[0].replayId === owned.replayId && mateSaw[0].players.map((p) => p.handle).join() === 'dk-gone,dk-mate',
+      JSON.stringify(mateSaw));
+    check('duo history: ...and the first driver still has it, once', (await duoOf('dk-gone')).filter((r) => r.id === owned.id).length === 1);
+
+    // ---- a competition: dk-comp runs it and enters it
+    const compId = (await all<{ id: string }>(
+      `insert into competitions (slug, name, game, format, capacity, rng_seed, created_by, status) values ('dk-comp', 'DK Cup', $1, '1v1', 8, 1, 'dk-comp', 'completed') returning id`, [G]))[0].id;
+    await db.query(`insert into competition_staff (competition_id, user_id, role, added_by) values ($1, 'dk-comp', 'organizer', 'dk-comp')`, [compId]);
+    await db.query(`insert into competition_entries (competition_id, user_id, name, status) values ($1, 'dk-comp', 'dk-comp', 'registered'), ($1, 'dk-a', 'dk-a', 'registered')`, [compId]);
+
+    // ---- supporters
+    const pay = (id: string, months: number) =>
+      repo.recordKofiPayment({ messageId: `dkm-${id}`, kind: 'Donation', email: `${id}@dk.example`, transactionId: `dkt-${id}`, amount: '3', currency: 'USD', isSubscription: false, tierName: null, months });
+    const until = async (u: string) => {
+      const v = (await repo.getSupporter(u)).supporterUntil;
+      return v ? Math.round((new Date(v).getTime() - Date.now()) / 86_400_000) : null;
+    };
+    for (const u of ['dk-paid', 'dk-refund', 'dk-both']) await repo.ensureProfile(u, u);
+    await pay('paid', 3); await repo.claimKofiPayment('dk-paid', 'dkt-paid');
+    await pay('refund', 3); await repo.claimKofiPayment('dk-refund', 'dkt-refund');
+    // one month that will be refunded, then two that will not be
+    await pay('both1', 1); await repo.claimKofiPayment('dk-both', 'dkt-both1');
+    await pay('both2', 2); await repo.claimKofiPayment('dk-both', 'dkt-both2');
+
+    // ---- banned
+    await repo.setSuspension('dk-ban', Date.now() + 30 * 86_400_000, 'names @somebody');
+
+    // ==== THE DELETIONS, each against the whole database
+    const tables = (await all<{ t: string }>(`select table_name as t from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' order by 1`)).map((r) => r.t);
+    const dump = async () => {
+      const out = new Map<string, string[]>();
+      for (const t of tables) out.set(t, (await all<{ r: string }>(`select to_jsonb(x)::text as r from ${t} x`)).map((r) => r.r));
+      return out;
+    };
+    const leave = async (u: string) => {
+      const mine = await all<{ replay_id: string }>(`select m.replay_id from matches m join match_participants p on p.match_id = m.id where p.user_id = $1 and m.replay_id is not null
+        union select replay_id from records where user_id = $1 and replay_id is not null`, [u]);
+      const paid = await all<{ message_id: string }>(`select message_id from kofi_payments where claimed_by = $1`, [u]);
+      const about = [u, ...mine.map((r) => r.replay_id), ...paid.map((r) => r.message_id)];
+      const a = await dump();
+      const ok = await repo.deleteAccount(u);
+      const b = await dump();
+      const counts: string[] = [];
+      const stray: string[] = [];
+      const left: string[] = [];
+      const added = { standIns: [] as string[] };
+      for (const t of tables) {
+        const was = new Set(a.get(t)!);
+        const is = new Set(b.get(t)!);
+        const gone = [...was].filter((r) => !is.has(r));
+        const made = [...is].filter((r) => !was.has(r));
+        if (gone.length || made.length) counts.push(`${t} ${a.get(t)!.length}→${b.get(t)!.length}`);
+        if (t === 'profiles') added.standIns.push(...made.map((r) => (JSON.parse(r) as { user_id: string }).user_id));
+        stray.push(...gone.filter((r) => !about.some((x) => r.includes(x))).map((r) => `-${t} ${r}`));
+        // a row that appears is the same row without the account, its stand-in's, or its tombstone
+        const ids = new Set(gone.map((r) => { const o = JSON.parse(r) as Record<string, unknown>; return String(o.id ?? o.message_id ?? o.match_id ?? ''); }).filter(Boolean));
+        stray.push(...made.filter((r) => { const o = JSON.parse(r) as Record<string, unknown>;
+          return !ids.has(String(o.id ?? o.message_id ?? o.match_id ?? '-')) && !(t === 'profiles' && repo.isStandIn(String(o.user_id))) && !(t === 'account_tombstones' && o.user_id === u); }).map((r) => `+${t} ${r}`));
+        if ([...is].some((r) => r.includes(`"${u}"`))) left.push(t);
+      }
+      return { ok, counts: counts.join(', '), stray, left: left.join(), standIns: added.standIns };
+    };
+    const clean = (name: string, r: Awaited<ReturnType<typeof leave>>, left: string, standIns = 1) =>
+      check(`deletion: ${name}: only its own rows change, and its id is left in ${left || 'no table'}`,
+        r.ok && r.stray.length === 0 && r.left === left && r.standIns.length === standIns, JSON.stringify({ rows: r.counts, stray: r.stray.slice(0, 3), left: r.left, standIns: r.standIns.length }));
+
+    const usersBefore = (repo.clearStatsCache(), (await repo.getGlobalStats()).users);
+    const boardBefore = await all(`select user_id, mode, rating, rd, games from elo_ratings where user_id <> 'dk-gone' and user_id like 'dk-%' order by 1, 2`);
+    // a ranked player who is also a duo's first driver, and another's second
+    clean('a ranked player with duo records in both seats', await leave('dk-gone'), '');
+    check('deletion: ...no rating of anybody else moved',
+      JSON.stringify(await all(`select user_id, mode, rating, rd, games from elo_ratings where user_id <> 'dk-gone' and user_id like 'dk-%' order by 1, 2`)) === JSON.stringify(boardBefore));
+    const h = (await repo.userMatchHistory('dk-a', { balanceVersion: S, game: G })).rows.find((r) => r.id === goneWon);
+    check('deletion: the opponent keeps the score, against “Deleted player”, with no id or name to follow',
+      h?.redScore === 300 && h.blueScore === 250 && h.won === true && h.players.map((p) => `${p.handle}/${p.username}`).join() === 'dk-a/dk_a,Deleted player/null' &&
+        /^deleted:\d$/.test(h.players[1].userId) && h.replayId === null, JSON.stringify(h));
+    const mate = (await all<{ user_id: string; partner_id: string | null; replay_id: string | null; config: Record<string, { name?: string }> }>(`select user_id, partner_id, replay_id, config from records where id = $1`, [owned.id]))[0];
+    check('deletion: the duo partner keeps the record as their own, with their own robot, and the leaver’s replay goes',
+      mate?.user_id === 'dk-mate' && mate.partner_id === null && mate.replay_id === null && mate.config.spec?.name === 'dk-mate bot' && !!mate.config.assists &&
+        !JSON.stringify(mate.config).includes('dk-gone') && !('partnerSpec' in mate.config) && !(await all(`select 1 from replays where id = $1`, [owned.replayId])).length,
+      JSON.stringify({ ...mate, config: Object.keys(mate?.config ?? {}) }));
+    const duoBoard = await repo.recordLeaderboard({ mode: 'duo', balanceVersion: S, game: G, physics: '3d' });
+    check('deletion: ...and its place on the board', duoBoard[0]?.userId === 'dk-mate' && duoBoard[0].score === 500, JSON.stringify(duoBoard.map((r) => [r.userId, r.score])));
+    const kept = (await all<{ user_id: string; replay_id: string; config: unknown }>(`select user_id, replay_id, config from records where id = $1`, [seated.id]))[0];
+    check('deletion: a run it was second driver of stays its first driver’s, replay and all, without the leaver’s robot',
+      kept?.user_id === 'dk-b' && kept.replay_id === seated.replayId && !JSON.stringify(kept.config).includes('dk-gone'), JSON.stringify(kept?.user_id));
+
+    // ---- the stand-in is nobody, everywhere a player is read
+    const ghost = (await all<{ user_id: string }>(`select user_id from match_participants where match_id = $1 and user_id <> 'dk-a'`, [goneWon]))[0].user_id;
+    const seen = {
+      profile: await repo.getProfile(ghost),
+      search: (await repo.searchUsersByName('Deleted')).length,
+      admin: (await repo.searchProfiles('Deleted')).length + (await repo.searchProfiles(ghost)).length,
+      tag: (await repo.resolvePlayerTag('Deleted player')).ok || (await repo.resolvePlayerTag(ghost)).ok,
+      boards: (await all(`select 1 from elo_ratings where user_id = $1 union all select 1 from elo_history where user_id = $1 union all select 1 from records where user_id = $1 or partner_id = $1`, [ghost])).length,
+      notices: await repo.addNotices([{ userId: ghost, kind: 'x' }]),
+      sweep: (await sweepNames({ apply: false, adminId: 't' })).accounts.filter((a) => a.userId === ghost).length,
+      deleted: await repo.deleteAccount(ghost),
+      admins: (await repo.recentMatches(200)).some((m) => m.players.some((p) => p.userId === ghost)) || ((await repo.matchScoreDetail(goneWon))?.participants.some((p) => p.userId === ghost) ?? true),
+    };
+    check('stand-in: not a profile, not in search, not in the admin picker or a tag, on no board, sent nothing, not renamed, not deletable, its id shown to nobody',
+      seen.profile === null && !seen.search && !seen.admin && !seen.tag && !seen.boards && !seen.notices && !seen.sweep && !seen.deleted && !seen.admins, JSON.stringify(seen));
+    repo.clearStatsCache();
+    check('stand-in: ...and not counted as a player', (await repo.getGlobalStats()).users === usersBefore - 1, `${usersBefore} → ${(await repo.getGlobalStats()).users}`);
+    const charge = await all<Record<string, unknown>>(`select * from standing_events where user_id = $1`, [ghost]);
+    check('stand-in: it carries the points a charge took and nothing else about it',
+      charge.length === 1 && Number(charge[0].rating_charge) === ch.before - ch.after && charge[0].kind === 'charge' && charge[0].room_code === null && charge[0].note === null && Number(charge[0].points) === 0,
+      JSON.stringify(charge));
+
+    // ---- a claim that finds nothing says what to do about it (with a real token)
+    {
+      // `request`, not `fetch`: earlier sections leave their own stub there
+      const { createServer, request } = await import('node:http');
+      const { SignJWT } = await import('jose');
+      const privateKey = await signKey();
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = (async () => new Response(JSON.stringify(answers.get('http://auth.invalid/jwks.json')), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+      const { handleApi } = await import('../server/api');
+      const http = createServer((rq, rs) => void handleApi(rq, rs, new URL(rq.url ?? '/', 'http://x')));
+      await new Promise<void>((r) => http.listen(0, '127.0.0.1', r));
+      const token = await new SignJWT({ name: 'dk-a' }).setProtectedHeader({ alg: 'RS256', kid: 'k' }).setSubject('dk-a').setExpirationTime('5m').sign(privateKey);
+      const post = (path: string, send: object) => new Promise<string>((ok) => {
+        const to = { port: (http.address() as { port: number }).port, host: '127.0.0.1', method: 'POST', path, headers: { authorization: `Bearer ${token}` } };
+        request(to, (rs) => {
+          let body = '';
+          rs.on('data', (c) => (body += c));
+          rs.on('end', () => ok(`${rs.statusCode} ${(JSON.parse(body) as { error: string }).error}`));
+        }).end(JSON.stringify(send));
+      });
+      const claim = (transactionId: string) => post('/api/user/claim-kofi', { transactionId });
+      const typo = await claim('x');
+      const late = await claim('00000000-1111-2222-3333-444444444444');
+      check('claim: text that cannot be an id is told to check the receipt', typo === '404 We can’t find that transaction. Check the ID on your receipt.', typo);
+      check('claim: an id not arrived yet is still told to try again', late.startsWith('404 ') && late.includes('Try again shortly.'), late);
+
+      // a deletion that waited too long for a lock: the player reads why, and nothing is deleted
+      const base = (await import('../server/db/pool')).pool!;
+      let limited = false;
+      setPoolForTests({ ...base, connect: async () => {
+        const c = await base.connect();
+        return { ...c, query: (async (sql: string, params?: unknown[]) => {
+          if (/^set local lock_timeout/.test(sql)) limited = true;
+          if (/lock table elo_ratings/.test(sql)) throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+          return c.query(sql, params);
+        }) as DbPool['query'] };
+      } });
+      const quiet = console.error;
+      console.error = () => {};
+      const busy = await post('/api/user/delete', { confirm: 'DELETE' });
+      console.error = quiet;
+      setPoolForTests(base);
+      check('deletion: one that waits too long for a lock tells the player to try again in a minute, and deletes nothing',
+        limited && /^503 .*Try again in a minute\.$/.test(busy) && /in a minute/.test(readFileSync(join(ROOT, 'src/ui/Account.tsx'), 'utf8')) && !!(await repo.getProfile('dk-a')), `${limited} ${busy}`);
+      http.close();
+      globalThis.fetch = realFetch;
+    }
+
+    // ---- the route: a stand-in's page is a 404
+    {
+      const { createServer, request } = await import('node:http');
+      const { handleApi } = await import('../server/api');
+      const http = createServer((rq, rs) => void handleApi(rq, rs, new URL(rq.url ?? '/', 'http://x')));
+      await new Promise<void>((r) => http.listen(0, '127.0.0.1', r));
+      const port = (http.address() as { port: number }).port;
+      const get = (path: string) => new Promise<number>((ok) => request({ port, path, host: '127.0.0.1' }, (rs) => { rs.resume(); ok(rs.statusCode ?? 0); }).end());
+      const codes = [await get(`/api/user/${ghost}`), await get(`/api/user/${encodeURIComponent(ghost)}/matches`), await get(`/api/user/${ghost}/stats`), await get('/api/user/dk-a/stats')];
+      check('stand-in: no page answers for it', codes.join() === '404,404,404,200', codes.join());
+      http.close();
+    }
+    {
+      // ---- an upload cut in the middle of a letter
+      const { createServer, request } = await import('node:http');
+      const { readBody } = await import('../server/api');
+      let got = '';
+      const http = createServer((rq, rs) => void readBody(rq).then((t) => { got = t; rs.end(); }));
+      await new Promise<void>((r) => http.listen(0, '127.0.0.1', r));
+      const text = 'Équipe Zürich 東京 🤖';
+      await new Promise<void>((ok) => {
+        const rq = request({ port: (http.address() as { port: number }).port, host: '127.0.0.1', method: 'POST' }, (rs) => { rs.resume(); rs.on('end', ok); });
+        rq.setNoDelay(true);
+        const bytes = [...Buffer.from(text)];
+        const next = (): void => { const x = bytes.shift(); if (x === undefined) rq.end(); else rq.write(Buffer.from([x]), () => setTimeout(next, 2)); };
+        next();
+      });
+      check('upload: text keeps its accents, characters and emoji however it is cut up on the way', got === text, got);
+      http.close();
+    }
+
+    // ---- the act still recalculates, applied and applied again
+    const wasStored = await all(`select match_id, user_id, rating_before, rating_after from match_participants order by 1, 2`);
+    const re = await recalcAct({ game: G, apply: true, adminId: 't' });
+    check('recalc: after a deletion the act still reproduces every result, and applies',
+      re.applied && re.validation.ok && re.validation.reproduced === base.validation.reproduced && re.validation.results === base.validation.results && re.changed.participants === 0 &&
+        JSON.stringify(await all(`select match_id, user_id, rating_before, rating_after from match_participants order by 1, 2`)) === JSON.stringify(wasStored), JSON.stringify(re.validation));
+    const { RULES_TEAM_0927 } = await import('../server/ranked');
+    const other = await recalcAct({ game: G, apply: true, adminId: 't', rules: RULES_TEAM_0927 });
+    const backAgain = await recalcAct({ game: G, apply: true, adminId: 't' });
+    check('recalc: ...under other rules and back again too, listing, ranking and telling no stand-in',
+      other.applied && backAgain.applied && backAgain.validation.ok && ![...other.rows, ...backAgain.rows].some((r) => repo.isStandIn(r.userId)) &&
+        !(await all(`select 1 from elo_ratings where user_id like 'deleted:%' union all select 1 from elo_history where user_id like 'deleted:%' union all select 1 from player_notices where user_id like 'deleted:%'`)).length,
+      JSON.stringify({ o: other.validation, b: backAgain.validation }));
+
+    // ---- everybody else. The backups the runs above wrote name the stand-in too, so nothing pairs the two
+    clean('a duo record’s remaining partner', await leave('dk-mate'), '');
+    const compLeft = await leave('dk-comp');
+    clean('a competition’s organizer and entrant', compLeft, 'competitions');
+    const entries = await all<{ name: string; user_id: string | null }>(`select name, user_id from competition_entries where competition_id = $1 order by id`, [compId]);
+    check('deletion: ...the competition and both entries stay, one without a name', JSON.stringify(entries) === '[{"name":"Deleted account","user_id":null},{"name":"dk-a","user_id":"dk-a"}]', JSON.stringify(entries));
+
+    clean('a banned player', await leave('dk-ban'), 'account_tombstones');
+    check('deletion: ...still suspended with no account, and again once it is back', (await repo.getSuspension('dk-ban')).until !== null);
+    await repo.ensureProfile('dk-ban', 'dk-ban');
+    check('deletion: ...and the suspension is on the new one', (await repo.getSuspension('dk-ban')).until !== null && !(await all(`select 1 from account_tombstones where user_id = 'dk-ban'`)).length);
+
+    // mid-match: the account goes, then the match it is in ends (`persistMatch` re-creates the profile first)
+    clean('somebody mid-match', await leave('dk-live'), '');
+    await repo.ensureProfile('dk-live', 'dk-live', true);
+    const live = await play(['dk-a'], ['dk-live'], 210, 90);
+    const liveRe = await recalcAct({ game: G, apply: false, adminId: 't' });
+    check('deletion: ...the match it was in is still saved for the opponent, and the act still reproduces',
+      (await repo.userMatchHistory('dk-a', { balanceVersion: S, game: G })).rows.some((r) => r.id === live && r.redScore === 210 && r.blueScore === 90) && liveRe.validation.ok, JSON.stringify(liveRe.validation));
+    clean('...and leaving again', await leave('dk-live'), '');
+    check('deletion: ...two stand-ins, one for each time it left', (await recalcAct({ game: G, apply: false, adminId: 't' })).validation.ok);
+
+    const standInDates = await all<{ c: string; u: string }>(`select distinct created_at::text as c, updated_at::text as u from profiles where user_id like 'deleted:%'
+      and user_id in (select p.user_id from match_participants p join matches m on m.id = p.match_id where m.game = $1 and m.balance_version = $2)`, [G, S]);
+    check('stand-in: every one has the same dates, so none says when its account was deleted', standInDates.length === 1, JSON.stringify(standInDates));
+    const backups = (await all<{ backup: { participants: { matchId: string; userId: string }[]; boards: { userId: string }[]; history: object[] } }>(`select backup from rating_recalcs where game = $1`, [G])).map((r) => r.backup);
+    const seats = new Set((await all<{ k: string }>(`select match_id || '|' || user_id as k from match_participants`)).map((r) => r.k));
+    const pairs = backups.flatMap((b) => b.participants).map((p) => `${p.matchId}|${p.userId}`);
+    check('stand-in: ...and a recalculation’s backup still finds every seat, the moved ones too',
+      pairs.some((k) => k.includes('deleted:')) && pairs.every((k) => seats.has(k)), JSON.stringify(pairs.filter((k) => !seats.has(k)).slice(0, 3)));
+
+    // ---- a deletion that commits between a match's account check and its save
+    {
+      const { persistMatch } = await import('../server/persist');
+      const poolMod = await import('../server/db/pool');
+      const { DEFAULT_ASSISTS, DEFAULT_SPEC } = await import('../src/sim/spawn');
+      const base = poolMod.pool!;
+      const seat = (userId: string, alliance: 'red' | 'blue', score: number) => ({ clientId: userId, userId, handle: userId, alliance, drivetrain: 'mecanum', score, spec: DEFAULT_SPEC, assists: DEFAULT_ASSISTS });
+      await repo.ensureProfile('dk-late', 'dk-late', true);
+      let left = false;
+      setPoolForTests({ ...base, query: (async (sql: string, params?: unknown[]) => {
+        const r = await base.query(sql, params);
+        if (!left && /insert into replays/.test(sql)) { left = true; await repo.deleteAccount('dk-late'); }
+        return r;
+      }) as DbPool['query'] });
+      const quiet = console.error;
+      console.error = () => {};
+      const saved = await persistMatch({
+        ranked: true, game: G, config: { kind: 'versus', game: G },
+        participants: [seat('dk-a', 'red', 88), seat('dk-late', 'blue', 77)],
+        result: { score: { red: 88, blue: 77 }, foulPoints: { red: 0, blue: 0 }, hash: 0, ticks: 60 },
+        replay: { format: 2, balanceVersion: S, sim: 2, physics: '3d', game: G, mode: 'match', seed: 5, ticks: 60, tracks: { 0: [1, 2, 3, 4, 5, 6, 7] }, setups: [] },
+      } as unknown as Parameters<typeof persistMatch>[0]);
+      console.error = quiet;
+      setPoolForTests(base);
+      const sides = await all(`select 1 from match_participants where match_id = $1::uuid`, [saved.matchId ?? null]);
+      check('deletion: ...one that finishes while the match is being saved does not cost the opponent the match', left && !!saved.matchId && sides.length === 2, JSON.stringify(saved));
+      await db.query(`delete from matches where id = $1::uuid`, [saved.matchId ?? null]);
+      await db.query(`delete from elo_ratings where user_id = 'dk-late'`);
+
+      // ---- a save the database ends because it and a deletion waited for each other is run again, whole
+      const two = ['dk-dead-a', 'dk-dead-b'];
+      for (const u of two) await repo.ensureProfile(u, u);
+      const tally = async () => (await all<{ n: string }>(
+        `select concat_ws('/', (select count(*) from replays), (select count(*) from matches), (select count(*) from match_participants where user_id = any($1)),
+                (select sum(games) from elo_ratings where user_id = any($1)), (select sum(games) from elo_history where user_id = any($1)),
+                (select count(*) from records where user_id = any($1)), (select sum(games) from user_activity where user_id = any($1))) as n`, [two]))[0].n;
+      const [replays, matches] = (await tally()).split('/').map(Number);
+      const ended = new Set<string>();
+      const first = (query: DbPool['query']): DbPool['query'] => (async (sql: string, params?: unknown[]) => {
+        const into = /insert into (match_participants|records|user_activity)/.exec(sql)?.[1];
+        if (into && !ended.has(into)) { ended.add(into); throw Object.assign(new Error('deadlock detected'), { code: '40P01' }); }
+        return query(sql, params);
+      }) as DbPool['query'];
+      setPoolForTests({ query: first(base.query), connect: async () => { const c = await base.connect(); return { ...c, query: first(c.query) }; } });
+      console.error = () => {};
+      const replay = { format: 2, balanceVersion: S, sim: 2, physics: '3d', game: G, mode: 'match', seed: 5, ticks: 60, tracks: { 0: [1, 2, 3, 4, 5, 6, 7] }, setups: [] };
+      const result = { score: { red: 88, blue: 77 }, foulPoints: { red: 0, blue: 0 }, hash: 0, ticks: 60 };
+      const again = await persistMatch({ ranked: true, game: G, config: { kind: 'versus', game: G }, participants: [seat(two[0], 'red', 88), seat(two[1], 'blue', 77)], result, replay } as unknown as Parameters<typeof persistMatch>[0]);
+      const duo = await persistMatch({ ranked: false, game: G, config: { kind: 'record', record: 'duo' }, participants: two.map((u) => seat(u, 'red', 88)), result, replay } as unknown as Parameters<typeof persistMatch>[0]);
+      console.error = quiet;
+      setPoolForTests(base);
+      const now = await tally();
+      check('deletion: ...a match or run whose save deadlocks with one is saved on the next try, both sides, and nothing twice',
+        ended.size === 3 && !!again.matchId && !!duo.record && now === `${replays + 2}/${matches + 1}/2/2/2/1/4`, `${[...ended].join()} ${now} after ${replays}/${matches}`);
+      await db.query(`delete from matches where id = $1::uuid`, [again.matchId ?? null]);
+      await db.query(`delete from replays where id in (select replay_id from records where user_id = any($1))`, [two]);
+
+      // ---- deletions queue before they take a connection, and one account is in the queue once
+      const queue = [...two, 'dk-dead-c', 'dk-dead-d'];
+      for (const u of queue) await repo.ensureProfile(u, u);
+      let taken = 0;
+      let go = (): void => {};
+      setPoolForTests({ ...base, connect: () => { taken++; return base.connect(); } });
+      slow = { match: (text) => /hashtext\('account-delete'\)/.test(text), until: new Promise<void>((r) => (go = r)) };
+      const leaving = queue.map((u) => repo.deleteAccount(u));
+      const second = await Promise.race([repo.deleteAccount(two[0]).then(String, (e: Error) => e.message), new Promise<string>((r) => setTimeout(() => r('waits'), 200))]);
+      const held = taken;
+      go();
+      const left4 = await Promise.allSettled(leaving);
+      setPoolForTests(base);
+      check('deletion: four at once hold one connection between them, and all go through', held === 1 && left4.every((r) => r.status === 'fulfilled' && r.value), `${held} ${JSON.stringify(left4)}`);
+      check('deletion: ...asking again for an account already in the queue answers at once', second === 'This account is already being deleted. Check again in a minute.', second);
+    }
+
+    // ---- the name in other players' notices, and the id beside a refund
+    {
+      const { noticeReportTriage } = await import('../server/notices');
+      for (const u of ['nt-gone', 'nt-other', 'nt-me']) { await repo.ensureProfile(u, u); await db.query(`update profiles set username = replace($1, '-', '') where user_id = $1`, [u]); }
+      for (const u of ['nt-gone', 'nt-other']) {
+        await db.query(`insert into player_reports (reported_id, reporter_id, reason, game) values ($1, 'nt-me', 'other', $2)`, [u, G]);
+        await noticeReportTriage({ target: u, status: 'dismissed', closed: [{ reporterId: 'nt-me', reason: 'other', game: G }], verdict: null, reporterMessage: null, playerMessage: null });
+      }
+      // renamed since that notice; the next two are from before a notice carried the id
+      await db.query(`update profiles set username = 'ntnew' where user_id = 'nt-gone'`);
+      const add = (kind: string, data: object) => db.query(`insert into player_notices (user_id, kind, game, data) values ('nt-me', $1, $2, $3)`, [kind, G, JSON.stringify(data)]);
+      await add('report.actioned', { subject: '@ntnew', reasons: [] });
+      await add('competition.invite', { slug: 'x', name: 'X', from: '@ntnew' });
+      await add('competition.invite', { slug: 'x', name: 'X', from: '@ntold', about: 'nt-gone' });
+      await add('competition.invite', { slug: 'x', name: 'X', from: '@ntother', about: 'nt-other' });
+      check('notices: the id of the player a notice names stays on the server', !JSON.stringify(await repo.listNotices('nt-me')).includes('"about"'));
+      await repo.deleteAccount('nt-gone');
+      const names = (await all<{ d: { subject?: string; from?: string } }>(`select data as d from player_notices where user_id = 'nt-me' order by id`)).map((r) => r.d.subject ?? r.d.from).join();
+      check('deletion: the name leaves other players’ notices, and nobody else’s does', names === 'Deleted player,@ntother,Deleted player,Deleted player,Deleted player,@ntother', names);
+
+      await db.query(`insert into rating_refunds (match_id, user_id, points, admin_id) values ($1, $2, 3, 't')`, [goneWon, ghost]);
+      const d = (await repo.matchScoreDetail(goneWon))!;
+      check('stand-in: a refund carries the id its seat is shown under', d.refunds.length > 0 && d.refunds.every((r) => !r.userId.includes(ghost) && d.participants.some((p) => p.userId === r.userId)), JSON.stringify(d.refunds));
+      await db.query(`delete from rating_refunds where match_id = $1 and user_id = $2 and admin_id = 't'`, [goneWon, ghost]);
+    }
+
+    // ---- a tie an older server saved as two losses during the rollout
+    {
+      await repo.ensureProfile('dk-live', 'dk-live', true);
+      const tie = await play(['dk-a'], ['dk-live'], 120, 120);
+      const old = await play(['dk-a'], ['dk-live'], 121, 121);
+      await db.query(`update match_participants set won = false where match_id in ($1, $2)`, [tie, old]);
+      await db.query(`update matches set created_at = now() - interval '3 days' where id = $1`, [old]);
+      await repo.clearSpentRows();
+      const won = async (id: string) => (await all<{ won: boolean | null }>(`select won from match_participants where match_id = $1`, [id])).map((r) => r.won).join();
+      check('ties: the sweep corrects one saved as two losses in the last two days, and reads no further back', (await won(tie)) === ',' && (await won(old)) === 'false,false', `${await won(tie)} / ${await won(old)}`);
+      await db.query(`delete from matches where id in ($1, $2)`, [tie, old]);
+    }
+
+    // ---- paid months
+    const [paid0, both0] = [await until('dk-paid'), await until('dk-both')];
+    clean('a supporter with months left', await leave('dk-paid'), 'account_tombstones', 0);
+    check('months: deleting twice is safe', !(await repo.deleteAccount('dk-paid')) && (await all(`select 1 from account_tombstones where user_id = 'dk-paid'`)).length === 1);
+    await repo.ensureProfile('dk-paid', 'dk-paid', true);
+    await repo.ensureProfile('dk-paid', 'dk-paid', true);
+    check('months: the same sign-in gets its unused months back, once', paid0 !== null && paid0 > 85 && (await until('dk-paid')) === paid0, `${paid0} → ${await until('dk-paid')}`);
+    check('months: ...and the payment is still spent', (await repo.claimKofiPayment('dk-paid', 'dkt-paid')).outcome === 'already-claimed' && (await until('dk-paid')) === paid0);
+    await repo.deleteAccount('dk-paid');
+    await repo.ensureProfile('dk-paid', 'dk-paid', true);
+    check('months: a second round trip gives the same end date, not more', (await until('dk-paid')) === paid0, String(await until('dk-paid')));
+    await repo.deleteAccount('dk-paid');
+    await repo.refundKofiPayment('dkt-paid');
+    await repo.ensureProfile('dk-paid', 'dk-paid', true);
+    check('months: ...and a refund after that still finds it', (await until('dk-paid')) === null, String(await until('dk-paid')));
+
+    await repo.refundKofiPayment('dkt-refund');
+    clean('a refunded supporter', await leave('dk-refund'), 'account_tombstones', 0);
+    await repo.ensureProfile('dk-refund', 'dk-refund', true);
+    check('months: none come back for a payment refunded before leaving', (await until('dk-refund')) === null, String(await until('dk-refund')));
+    await repo.deleteAccount('dk-both');
+    await repo.refundKofiPayment('dkt-both1');
+    await repo.ensureProfile('dk-both', 'dk-both', true);
+    check('months: refunded while away, only that payment’s time goes', both0 !== null && both0 > 85 && Math.abs((await until('dk-both'))! - (both0 - 30)) <= 2, `${both0} → ${await until('dk-both')}`);
+    await repo.grantSupporter('dk-refund', 1);
+    await repo.revokeSupporter('dk-refund');
+    await repo.deleteAccount('dk-refund');
+    check('months: a revoked membership leaves nothing behind', !(await all(`select 1 from account_tombstones where user_id = 'dk-refund'`)).length);
+
+    await repo.deleteAccount('dk-both');
+    await repo.setSuspension('dk-paid', Date.now() + 86_400_000, null);
+    await repo.grantSupporter('dk-paid', 1);
+    await repo.deleteAccount('dk-paid');
+    await repo.clearSpentRows();
+    const waiting = (await all(`select 1 from account_tombstones where user_id in ('dk-both', 'dk-paid') and supporter_until is not null`)).length;
+    await db.query(`update account_tombstones set supporter_until = now() - interval '1 second' where user_id in ('dk-both', 'dk-paid')`);
+    await repo.clearSpentRows();
+    const spent = await all<{ user_id: string; supporter_until: unknown; supporter_payments: unknown; suspended_until: unknown }>(`select * from account_tombstones where user_id in ('dk-both', 'dk-paid')`);
+    check('months: the end date is kept until it passes, then cleared, and the row with it unless a sanction is on it',
+      waiting === 2 && spent.length === 1 && spent[0].user_id === 'dk-paid' && spent[0].supporter_until === null && spent[0].supporter_payments === null && spent[0].suspended_until !== null, JSON.stringify(spent));
+
+    // ---- a match that lost its player before there were stand-ins
+    await db.query(`delete from match_participants where user_id = $1`, [ghost]);
+    let hurt: Awaited<ReturnType<typeof recalcAct>> | null = null;
+    try {
+      hurt = await recalcAct({ game: G, apply: true, adminId: 't' });
+    } catch (e) {
+      console.log(`      recalcAct threw: ${(e as Error).message}`);
+    }
+    check('recalc: a match already damaged is reported in `problems`, not thrown, and nothing is applied',
+      !!hurt && !hurt.applied && !hurt.validation.ok && hurt.validation.problems.some((p) => p.includes(goneWon) && p.includes('deleted their account')), JSON.stringify(hurt?.validation.problems.slice(0, 2)));
+
+    // ==== FRIEND REQUESTS (0070)
+    const F = Array.from({ length: 53 }, (_, i) => `fr-${i}`);
+    for (const u of F) await repo.ensureProfile(u, u);
+    const lists = async (u: string) => { const f = await repo.listFriends(u); return { in: f.incoming.length, out: f.outgoing.map((p) => p.userId).join(), friends: f.friends.length }; };
+    await repo.sendFriendRequest(F[0], F[1]);
+    const undecided = { list: await lists(F[0]), again: await repo.sendFriendRequest(F[0], F[1]) };
+    check('friends: a decline takes the request away from the player who declined', (await repo.declineFriendRequest(F[1], F[0])) && (await lists(F[1])).in === 0);
+    const files = [(await repo.exportAccount(F[1]))!.friends, (await repo.exportAccount(F[0]))!.friends];
+    check('export: a request the player declined is in their file, and still only a sent one in the sender’s',
+      files[0].requestsDeclined.length === 1 && files[0].requestsDeclined[0].handle === F[0] && !!files[0].requestsDeclined[0].declinedAt &&
+        files[1].requestsDeclined.length === 0 && files[1].requestsSent.length === 1, JSON.stringify(files.map((f) => [f.requestsDeclined, f.requestsSent])));
+    const declined = { list: await lists(F[0]), again: await repo.sendFriendRequest(F[0], F[1]) };
+    check('friends: ...and the sender sees and is told exactly what they were before it, so nothing says it was declined',
+      JSON.stringify(declined) === JSON.stringify(undecided) && declined.again === 'duplicate' && (await lists(F[1])).in === 0, JSON.stringify({ undecided, declined }));
+    check('friends: ...cancelling and sending again answers as usual and still does not reach them',
+      (await repo.cancelFriendRequest(F[0], F[1])) && (await lists(F[0])).out === '' && !(await repo.cancelFriendRequest(F[0], F[1])) &&
+        (await repo.sendFriendRequest(F[0], F[1])) === 'sent' && (await lists(F[0])).out === F[1] && (await lists(F[1])).in === 0);
+    await repo.blockUser(F[0], F[1]);
+    await repo.unblockUser(F[0], F[1]);
+    check('friends: ...nor does blocking and unblocking them', (await lists(F[0])).out === '' && (await repo.sendFriendRequest(F[0], F[1])) === 'sent' && (await lists(F[1])).in === 0);
+    await db.query(`update friend_declines set declined_at = now() - interval '31 days' where from_user_id = $1`, [F[0]]);
+    await repo.clearSpentRows();
+    check('friends: 30 days later the sender still sees it waiting, as an unanswered one is, and the player who declined still does not',
+      (await lists(F[0])).out === F[1] && (await repo.sendFriendRequest(F[0], F[1])) === 'duplicate' && (await lists(F[1])).in === 0);
+    check('friends: ...cancelled, it can be sent again and arrives', (await repo.cancelFriendRequest(F[0], F[1])) && (await lists(F[0])).out === '' && (await repo.sendFriendRequest(F[0], F[1])) === 'sent' && (await lists(F[1])).in === 1);
+    await repo.clearSpentRows();
+    check('friends: ...and nothing is kept of the decline after that', !(await all(`select 1 from friend_declines where from_user_id = $1`, [F[0]])).length);
+    await repo.declineFriendRequest(F[1], F[0]);
+    check('friends: a player who declined and adds the sender after all is a friend at once', (await repo.sendFriendRequest(F[1], F[0])) === 'accepted' && (await lists(F[0])).friends === 1 && (await lists(F[0])).out === '');
+    const sent: string[] = [];
+    for (let i = 2; i < 53; i++) sent.push(await repo.sendFriendRequest(F[0], F[i]));
+    check('friends: 50 requests may wait at once, and the 51st is refused', sent.slice(0, 50).every((x) => x === 'sent') && sent[50] === 'limit' && (await lists(F[52])).in === 0, sent.slice(48).join());
+    await repo.declineFriendRequest(F[2], F[0]);
+    check('friends: ...a decline does not free a place, a cancel does',
+      (await repo.sendFriendRequest(F[0], F[52])) === 'limit' && (await repo.cancelFriendRequest(F[0], F[3])) && (await repo.sendFriendRequest(F[0], F[52])) === 'sent');
+  }
+
+  /* ---- 0067 TO 0070 ON A FILLED DATABASE, TWICE ------------------------------------------------- */
+  {
+    const files = ['0067_tombstone_membership', '0068_match_ties', '0069_match_ties_backfill', '0070_friend_declines'];
+    const count = async () => (await db.query<{ n: string }>(
+      `select concat_ws('/', (select count(*) from profiles), (select count(*) from match_participants), (select count(*) from match_participants where won is null), (select count(*) from account_tombstones), (select count(*) from friend_declines)) as n`)).rows[0].n;
+    const was = await count();
+    for (let i = 0; i < 2; i++) for (const f of files) await db.exec(readFileSync(join(ROOT, `server/db/migrations/${f}.sql`), 'utf8'));
+    check('migrations: 0067 to 0070 run again, twice, on the filled database and change nothing', (await count()) === was, was);
+    await db.exec(`delete from schema_migrations where name >= '0067'`);
+    await migrate();
+    check('migrations: ...and through migrate()', (await count()) === was && (await db.query(`select 1 from schema_migrations where name >= '0067'`)).rows.length === files.length);
+  }
+
+  // ---------------------------------------------------------------- the real server's doors, on this database
+  {
+    const { SignJWT } = await import('jose');
+    const { createServer, request } = await import('node:http');
+    const { WebSocket } = await import('ws');
+    const { CLIENT_CAPS } = await import('../src/net/protocol');
+    const { BB_DEFAULT_SPEC } = await import('../src/games/biobuzz/robotConfig');
+    const privateKey = await signKey();
+    const token = (sub: string) => new SignJWT({ name: sub, email_verified: true }).setProtectedHeader({ alg: 'RS256', kid: 'k' }).setSubject(sub).setIssuedAt().setExpirationTime('1h').sign(privateKey);
+    const probe = createServer().listen(0);
+    const port = (probe.address() as { port: number }).port;
+    await new Promise((r) => probe.close(r));
+    process.env.PORT = String(port);
+    process.env.GITHUB_OAUTH_CLIENT_ID = 'id';
+    process.env.GITHUB_OAUTH_CLIENT_SECRET = 'secret';
+    await import('../server/index');
+    const until = async (ok: () => boolean, ms = 8000): Promise<boolean> => {
+      for (const end = Date.now() + ms; !ok() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 10));
+      return ok();
+    };
+    type Msg = { t: string; code?: string; players?: { name: string }[] };
+    const socket = async () => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+      const log: Msg[] = [];
+      ws.on('message', (d) => void log.push(JSON.parse(String(d)) as Msg));
+      await new Promise((ok, no) => ws.once('open', ok).once('error', no));
+      return { ws, log, got: (t: string) => log.some((m) => m.t === t), send: (m: object) => ws.send(JSON.stringify(m)), roster: () => log.filter((m) => m.t === 'roster').at(-1)?.players?.map((p) => p.name).sort().join() };
+    };
+    const join = async (s: Awaited<ReturnType<typeof socket>>, room: string, name: string, spec: object = BB_DEFAULT_SPEC, user?: string) =>
+      s.send({ t: 'join', room, config: { kind: 'versus', game: 'biobuzz' }, caps: CLIENT_CAPS, player: { name, alliance: 'red', spec }, ...(user ? { authToken: await token(user) } : {}) });
+    /** the next read of this account's profile waits until `go` */
+    const hold = (user: string) => {
+      let go = (): void => {};
+      let reached = false;
+      slow = { match: (text, params) => /^select handle, username, role/.test(text.trim()) && params[0] === user && (reached = true), until: new Promise<void>((r) => (go = r)) };
+      return { go: () => go(), reached: () => reached };
+    };
+    await repo.ensureProfile('door-b', 'Bea');
+    await repo.ensureProfile('door-d', 'Dee');
+
+    // a refused robot does not take the room away from a player who is still joining it
+    {
+      const [a, b, c] = [await socket(), await socket(), await socket()];
+      const odd = { ...BB_DEFAULT_SPEC, length: 8, width: 8, intakeMount: 'frontback', bbMech: { launcher: { kind: 'twinturret', mount: 'frontleft', mount2: 'back', hoodDeg: 75 }, lift: { kind: 'vslide', mount: 'frontright' }, intake: { kind: 'siderollers' } } };
+      // the first player's own join waits too, so the second one finds its room
+      let open = (): void => {};
+      let opened = false;
+      slow = { match: (text, params) => /pending_matches/.test(text) && params[0] === 'doorsplit' && (opened = true), until: new Promise<void>((r) => (open = r)) };
+      await join(a, 'doorsplit', 'Ann', odd);
+      await until(() => opened);
+      const read = hold('door-b');
+      await join(b, 'doorsplit', 'Bea', undefined, 'door-b');
+      const waiting = await until(read.reached);
+      open();
+      const refused = await until(() => a.log.some((m) => m.code === 'robot_refused'));
+      await join(c, 'doorsplit', 'Cal');
+      const third = await until(() => c.got('roster'));
+      read.go();
+      check('⚠️ rooms: a refused player does not split the room others are joining', waiting && refused && third && (await until(() => b.roster() === 'Bea,Cal')) && c.roster() === 'Bea,Cal', JSON.stringify([waiting, refused, third, b.roster(), c.roster()]));
+      for (const s of [b, c]) s.ws.close(1000);
+      await until(() => b.ws.readyState === 3 && c.ws.readyState === 3);
+      a.send({ t: 'spectate', room: 'doorsplit', caps: CLIENT_CAPS });
+      check('rooms: ...and no room is left behind when they go', (await until(() => a.log.filter((m) => m.t === 'error').length > 1)) && !a.got('welcome'), JSON.stringify(a.log.map((m) => m.t)));
+      a.ws.close();
+    }
+
+    // one role a socket: what arrives while a join is under way does not give it a second
+    {
+      const [host, d, e] = [await socket(), await socket(), await socket()];
+      await join(host, 'doorother', 'Hal');
+      await until(() => host.got('roster'));
+      const authToken = await token('door-d');
+      const read = hold('door-d');
+      await join(d, 'doorrole', 'Dee', undefined, 'door-d');
+      const waiting = await until(read.reached);
+      d.send({ t: 'queue', mode: '1v1', game: 'decode', caps: CLIENT_CAPS, authToken, player: { name: 'Dee' } });
+      const queued = await until(() => d.got('queued'), 700);
+      read.go();
+      check('⚠️ doors: a socket that is joining a room is not also put in the ranked queue', waiting && !queued && (await until(() => d.roster() === 'Dee')), JSON.stringify([waiting, d.log.map((m) => m.t)]));
+      d.ws.close(1000);
+      await until(() => d.ws.readyState === 3);
+      const again = hold('door-d');
+      await join(e, 'doorrole', 'Dee', undefined, 'door-d');
+      const waiting2 = await until(again.reached);
+      e.send({ t: 'spectate', room: 'doorother', caps: CLIENT_CAPS });
+      await new Promise((r) => setTimeout(r, 200));
+      again.go();
+      check('⚠️ doors: ...nor made a watcher of another room: it gets the seat it asked for', waiting2 && (await until(() => e.roster() === 'Dee')), JSON.stringify([waiting2, e.log.map((m) => m.t), e.roster()]));
+      for (const s of [host, e]) s.ws.close(1000);
+    }
+
+    // linking an outside account, over HTTP
+    {
+      const { makeState } = await import('../server/oauthLink');
+      answers.set('https://github.com/login/oauth/access_token', { access_token: 't' });
+      answers.set('https://api.github.com/user', { id: 7001 });
+      const http = (path: string, user?: string, body?: object) => // not fetch: this suite stubs it
+        (user ? token(user) : Promise.resolve('')).then((t) => new Promise<{ status: number; to: string }>((ok) => {
+          const rq = request(`http://127.0.0.1:${port}/api/link/github/${path}`, { method: body ? 'POST' : 'GET', headers: t ? { authorization: `Bearer ${t}` } : {} }, (rs) => { rs.resume(); ok({ status: rs.statusCode ?? 0, to: rs.headers.location ?? '' }); });
+          rq.end(body && JSON.stringify(body));
+        }));
+      const links = async () => (await db.query<{ user_id: string }>(`select user_id from provider_links where provider = 'github' and provider_user_id = '7001'`)).rows.map((r) => r.user_id).join();
+      const state = makeState('github', 'door-b');
+      const other = await http('finish', 'door-d', { code: 'c', state });
+      check('⚠️ link: another account cannot finish a link: 403, and nothing is linked', other.status === 403 && (await links()) === '', JSON.stringify([other, await links()]));
+      const own = await http('finish', 'door-b', { code: 'c', state });
+      check('link: ...and the account that started it can', own.status === 200 && (await links()) === 'door-b', JSON.stringify([own, await links()]));
+      delete process.env.APP_ORIGIN;
+      const lost = await http(`callback?code=c0de&state=${state}`);
+      check('link: with no site configured the return carries no code and no state', lost.status === 302 && lost.to === '/account?link=error', lost.to);
+      process.env.APP_ORIGIN = 'https://site.invalid';
+      const back = await http(`callback?code=c0de&state=${state}`);
+      check('link: ...and with one it takes them there, in the fragment', back.status === 302 && back.to.startsWith('https://site.invalid/account?link=error#link=github&code=c0de&state='), back.to);
+      delete process.env.APP_ORIGIN;
+    }
+  }
+
+  /* ---- competition fixes: an event finishes whoever leaves, and the staff controls do what they say.
+     One creator per event (three unfinished at most); `f.x` are its players in entry order. */
+  {
+    const C = await import('../server/competitions');
+    const cdb = await import('../server/db/competitions');
+    const { fuzzCompetitions } = await import('./compfuzz');
+    type Who = { userId: string; handle: string; emailVerified: boolean | null };
+    type Answer = { ok: boolean; code?: number; error?: string; note?: string };
+    let made = 0;
+    /** the runner has run without a gap since then */
+    const up = (since = 0) => Object.assign(C._test.runnerUp, { last: Date.now(), since });
+    const event = async (n: number, body: Record<string, unknown>, settings: Record<string, unknown>) => {
+      const t = `cfx${made++}`;
+      const person = async (id: string): Promise<Who> => {
+        await repo.ensureProfile(id, id);
+        await repo.setUsername(id, id);
+        return { userId: id, handle: id, emailVerified: null };
+      };
+      const org = await person(`${t}org`);
+      const comp = await C.competitionTestApi.create(org, { name: `Fix ${t}`, game: 'decode', format: '1v1', capacity: 8, ...body, settings: { checkIn: false, ...settings } });
+      const post = async (action: string, b: Record<string, unknown> = {}, who: Who = org): Promise<Answer> => {
+        try {
+          return await C.competitionTestApi.post(comp.slug, action, who, b);
+        } catch (e) {
+          return { ok: false, code: 500, error: e instanceof Error ? e.message : String(e) };
+        }
+      };
+      await post('status', { to: 'published' });
+      const x: Who[] = [];
+      for (let i = 0; i < n; i++) {
+        x.push(await person(`${t}p${i}`));
+        await post('register', {}, x[i]);
+      }
+      const ids = (await cdb.listEntries(comp.id)).sort((a, b) => a.id - b.id).map((e) => e.id);
+      return {
+        id: comp.id, org, x, ids, post, person,
+        row: async () => (await cdb.getCompetition({ id: comp.id }))!,
+        ms: () => cdb.listMatches(comp.id),
+        entry: async (i: number) => (await cdb.getEntry(ids[i]))!,
+        detail: async () => (await C.competitionTestApi.detail(comp.slug, org))!,
+        set: (i: number, status: string) => db.query('update competition_entries set status = $2 where id = $1', [ids[i], status]),
+        // `late` and `lost` are with the server up all along; `up(Date.now())` after one is an outage
+        late: (m: number) => up() && db.query("update competition_matches set called_at = now() - interval '10 minutes' where id = $1", [m]),
+        lost: (m: number) => up() && db.query("update competition_matches set called_at = now() - interval '30 minutes', claimed_at = now() - interval '30 minutes' where id = $1", [m]),
+        failed: async (m: number, who: Who[], kind = 'noshow', unready: Who[] = []) => {
+          const now = (await cdb.getMatch(m))!;
+          await C.competitionCallFailed({ id: comp.id, slug: comp.slug, name: comp.name, game: comp.game, matchId: m, label: 'M', attempt: now.attempt } as Parameters<typeof C.competitionCallFailed>[0], [...unready.map((w) => ({ userId: w.userId, kind: 'unready' })), ...who.map((w) => ({ userId: w.userId, kind }))]);
+        },
+      };
+    };
+    /** two requests at once, on this suite's ONE connection: a transaction waits for the one before it to
+     *  end, as the row lock makes it wait on a real pool, while the reads before it interleave */
+    const together = async (a: () => Promise<Answer>, b: () => Promise<Answer>): Promise<Answer[]> => {
+      const base = adapt(db);
+      let turn: Promise<void> = Promise.resolve();
+      setPoolForTests({
+        query: base.query.bind(base),
+        connect: async () => {
+          const before = turn;
+          let done = (): void => {};
+          turn = new Promise((ok) => (done = ok));
+          await before;
+          const c = await base.connect();
+          return { query: c.query.bind(c), release: () => { c.release(); done(); } };
+        },
+      } as DbPool);
+      try {
+        return await Promise.all([a(), b()]);
+      } finally {
+        setPoolForTests(base);
+      }
+    };
+    const why = (a: Answer): string => (a.ok ? `ok ${a.note ?? ''}` : `${a.code} ${a.error}`);
+    const run = (noShow: string, maxConcurrent = 1) => ({ autoCall: true, noShow, joinGraceSec: 60, maxConcurrent, restSec: 0 });
+    const single = { enabled: true, alliances: 2, format: 'single', bestOf: 1, finalsBestOf: 1, selection: 'serpentine' };
+    const J = JSON.stringify;
+
+    // ---- FEAT-1
+    {
+      const f = await event(4, {}, { quals: { kind: 'roundRobin', matchesPerEntry: 1 }, playoffs: single, run: run('hold') });
+      await f.post('status', { to: 'qualification' });
+      await C.runnerPass();
+      const first = (await f.ms()).find((m) => m.status === 'called')!;
+      await f.late(first.id);
+      await C.runnerPass();
+      await C.runnerPass();
+      const now = await f.ms();
+      const held = now.find((m) => m.id === first.id)!;
+      check('comp fix FEAT-1: "The referee decides": a match nobody joined waits, and auto-calling moves to the next one',
+        held.status === 'scheduled' && held.attempt === 1 && !!held.callNote && now.some((m) => m.id !== first.id && m.status === 'called'), J(now.map((m) => [m.status, m.attempt])));
+      await f.post('match', { action: 'uncall', match: now.find((m) => m.status === 'called')!.id });
+      const calls = await together(() => f.post('match', { action: 'call', match: first.id, attempt: 1 }), () => f.post('match', { action: 'call', match: first.id, attempt: 1 }));
+      check('comp fix: two referees pressing Call on the same match call it once', calls.filter((a) => a.ok).length === 1 && (await cdb.getMatch(first.id))!.attempt === 2, calls.map(why).join(' | '));
+    }
+    {
+      const f = await event(4, {}, { quals: { kind: 'roundRobin', matchesPerEntry: 1 }, playoffs: single, run: run('forfeit') });
+      await f.post('status', { to: 'qualification' });
+      await C.runnerPass();
+      let m = (await f.ms()).find((x) => x.status === 'called')!;
+      await f.late(m.id);
+      await C.runnerPass();
+      check('comp fix FEAT-1: "Their alliance forfeits": a qualification match nobody joined is void', (await cdb.getMatch(m.id))!.status === 'void');
+      m = (await f.ms()).find((x) => x.status === 'called')!;
+      const who = (id: number): Who => f.x[f.ids.indexOf(id)];
+      await f.failed(m.id, [who(m.red[0].entry), who(m.blue[0].entry)]);
+      check('comp fix FEAT-1: ...and so is one where both alliances were not ready, with its drivers told',
+        (await cdb.getMatch(m.id))!.status === 'void' && (await repo.listNotices(who(m.red[0].entry).userId, 20)).some((n) => n.kind === 'competition.result'));
+      // a room that closed is nobody's fault: called again behind the rest, three times at most
+      const seen = new Set<number>();
+      for (let i = 0; i < 20; i++) {
+        await C.runnerPass();
+        for (const x of await f.ms()) if (x.status === 'called') { seen.add(x.id); await f.lost(x.id); }
+      }
+      const all = await f.ms();
+      check('comp fix FEAT-1: a match whose room keeps closing is called three times, then void, and the queue ends',
+        seen.size === 4 && all.every((x) => x.status === 'void') && all.filter((x) => seen.has(x.id)).every((x) => x.attempt === 4), J(all.map((x) => [x.status, x.attempt])));
+    }
+
+    // ---- FEAT-2
+    {
+      const f = await event(4, {}, { quals: { kind: 'none' }, playoffs: { ...single, alliances: 4, bestOf: 3 }, run: run('forfeit', 4) });
+      await f.post('status', { to: 'selection' });
+      await f.post('status', { to: 'playoffs' });
+      for (const i of [0, 3]) await f.post('withdraw', {}, f.x[i]); // both sides of one semifinal
+      for (let i = 0; i < 6; i++) await C.runnerPass();
+      const d = await f.detail();
+      const empty = d.bracket!.series.find((s) => s.red === 1 && s.blue === 4)!;
+      check('comp fix FEAT-2: a playoff series both alliances have left goes to the better seed, in the matches it takes to win',
+        empty.winner === 1 && empty.matches.length === 2 && d.matches.length < 10, J([empty.winner, d.matches.length]));
+      for (const m of await f.ms()) if (m.status !== 'done') await f.post('match', { action: 'forfeit', match: m.id, winner: 'red' });
+      for (let i = 0; i < 6; i++) {
+        await C.runnerPass();
+        for (const m of await f.ms()) if (m.status === 'called') await f.post('match', { action: 'forfeit', match: m.id, winner: 'blue' });
+      }
+      const champ = (await cdb.listEntries(f.id)).filter((e) => e.placement === 1);
+      check('comp fix FEAT-2: ...and the event ends with a champion who is still in it', (await f.row()).status === 'completed' && champ.length === 1 && champ[0].status === 'registered', J(champ.map((e) => e.status)));
+
+      const g = await event(2, {}, { quals: { kind: 'none' }, playoffs: single, run: run('hold') });
+      await g.post('status', { to: 'selection' });
+      await g.post('status', { to: 'playoffs' });
+      for (const w of g.x) await g.post('withdraw', {}, w);
+      await C.runnerPass();
+      check('comp fix FEAT-2: a final everyone has left ends the event with no champion',
+        (await g.row()).status === 'completed' && !(await cdb.listEntries(g.id)).some((e) => e.placement === 1));
+
+      const h = await event(2, {}, { quals: { kind: 'none' }, playoffs: single });
+      await h.post('status', { to: 'selection' });
+      await h.post('status', { to: 'playoffs' });
+      await db.query(`insert into competition_matches (competition_id, stage, round, number, series_key, status) select $1, 'playoff', 0, 100 + g, 'F', 'void' from generate_series(1, 2100) g`, [h.id]);
+      const x = await h.post('status', { to: 'cancelled' });
+      check('comp fix FEAT-2: Cancel works on a competition whose match list is too long to read', x.ok && (await h.row()).status === 'cancelled', why(x));
+      await db.query('delete from competition_matches where competition_id = $1', [h.id]);
+    }
+
+    // ---- FEAT-3, FEAT-11
+    {
+      const f = await event(4, {}, { quals: { kind: 'swiss', matchesPerEntry: 3 }, playoffs: single, run: run('hold', 4) });
+      await f.post('status', { to: 'qualification' });
+      const [a, b] = await f.ms();
+      await f.post('match', { action: 'result', match: a.id, red: 5, blue: 1 });
+      for (const s of [...b.red, ...b.blue]) await f.set(f.ids.indexOf(s.entry), 'withdrawn');
+      await C.runnerPass();
+      check('comp fix FEAT-3: a Swiss round whose last match both players left still draws the next one', (await f.ms()).some((m) => m.round === 2), J((await f.ms()).map((m) => [m.round, m.status])));
+      // a restart between a result and the draw that follows it
+      const two = (await f.ms()).find((m) => m.round === 2);
+      await db.query("update competition_matches set status = 'done', winner = 'red', red_score = 1, blue_score = 0, source = 'manual', finished_at = now() where id = $1", [two?.id ?? 0]);
+      await C.runnerPass();
+      check('comp fix FEAT-3: ...and so does one the server restarted in the middle of', (await f.ms()).some((m) => m.round === 3));
+
+      const g = await event(3, {}, { quals: { kind: 'swiss', matchesPerEntry: 3 }, playoffs: single });
+      await g.post('status', { to: 'qualification' });
+      await g.post('withdraw', {}, g.x[1]);
+      await g.post('withdraw', {}, g.x[2]);
+      for (const m of await g.ms()) await g.post('match', { action: 'call', match: m.id });
+      const draw = await g.post('schedule', { action: 'round' });
+      check('comp fix FEAT-11: with one player left, "Draw next round" says there is none to draw', !draw.ok && /End qualifications/.test(draw.error ?? ''), why(draw));
+      const end = await g.post('status', { to: 'selection' });
+      check('comp fix FEAT-11: ...ending qualifications does not ask for the missing rounds, and says how to finish', !end.ok && /turn the playoffs off/.test(end.error ?? ''), why(end));
+      await g.post('update', { settings: { playoffs: { ...single, enabled: false } } });
+      const fin = await g.post('status', { to: 'selection' });
+      check('comp fix FEAT-11: ...and the last player wins it', fin.ok && (await g.entry(0)).placement === 1 && (await g.row()).status === 'completed', why(fin));
+
+      const h = await event(4, {}, { quals: { kind: 'swiss', matchesPerEntry: 3 }, playoffs: single });
+      await h.post('status', { to: 'qualification' });
+      for (const m of await h.ms()) await db.query("update competition_matches set status = 'void' where id = $1", [m.id]);
+      const both = await together(() => h.post('schedule', { action: 'round' }), () => h.post('schedule', { action: 'round' }));
+      check('comp fix: two organizers pressing "Draw next round" draw one round', both.filter((r) => r.ok).length === 1 && (await h.ms()).length === 4 && both.every((r) => r.code !== 500), both.map(why).join(' | '));
+    }
+
+    // ---- FEAT-5
+    {
+      const f = await event(6, { format: '2v2', teamMode: 'solo' }, { quals: { kind: 'none' }, playoffs: { ...single, selection: 'captains' } });
+      await f.post('status', { to: 'selection' });
+      await f.post('withdraw', {}, f.x[3]);
+      let sel = (await f.detail()).selection!;
+      check('comp fix FEAT-5: a player who withdrew is off the list, and cannot be picked', !sel.available.includes(f.ids[3]) && !(await f.post('pick', { entry: f.ids[3] })).ok, J(sel.available));
+      await f.post('pick', { entry: f.ids[4] });
+      await f.post('withdraw', {}, f.x[0]);
+      sel = (await f.detail()).selection!;
+      check('comp fix FEAT-5: a captain who leaves hands the alliance to the partner, who picks again', J(sel.alliances[0].entries) === J([f.ids[4]]) && sel.turn === 0, J(sel.alliances));
+      await f.post('pick', { entry: f.ids[2] });
+      await f.post('entries', { action: 'reinstate', entry: f.ids[0] });
+      sel = (await f.detail()).selection!;
+      check('comp fix FEAT-5: ...a reinstated one can be picked again', sel.available.includes(f.ids[0]), J(sel.available));
+      await f.post('pick', { entry: f.ids[0] });
+      const before = (await f.detail()).selection!;
+      await f.post('selection', { action: 'undo' });
+      sel = (await f.detail()).selection!;
+      check('comp fix FEAT-5: ...and Undo takes back the last pick, not the line about who left', before.complete && sel.turn === 1 && J(sel.alliances[0].entries) === J([f.ids[4], f.ids[2]]), J(sel.alliances));
+      await f.post('withdraw', {}, f.x[5]);
+      await f.post('withdraw', {}, f.x[0]);
+      const go = await f.post('status', { to: 'playoffs' });
+      check('comp fix FEAT-5: with nobody left to pick, the playoffs start with the alliances there are', go.ok && (await f.row()).status === 'playoffs' && (await f.row()).alliances!.length === 2, why(go));
+
+      const g = await event(5, {}, { quals: { kind: 'none' }, playoffs: { ...single, alliances: 4 } });
+      await g.post('status', { to: 'selection' });
+      await g.post('withdraw', {}, g.x[0]);
+      await g.post('status', { to: 'playoffs' });
+      check('comp fix FEAT-5: in 1v1 a seed who left gives the playoff place to the next player', J((await g.row()).alliances!.map((a) => a.entries[0])) === J(g.ids.slice(1)));
+      const k = await event(4, {}, { quals: { kind: 'none' }, playoffs: { ...single, alliances: 4 } });
+      await k.post('status', { to: 'selection' });
+      await k.post('withdraw', {}, k.x[0]);
+      const both = await together(() => k.post('status', { to: 'playoffs' }), () => k.post('status', { to: 'playoffs' }));
+      check('comp fix FEAT-5: ...with too few players the bracket has a bye; two presses of Start build it once',
+        both.filter((r) => r.ok).length === 1 && both.every((r) => r.code !== 500) && (await k.row()).alliances!.length === 3 && (await k.ms()).length === 1, both.map(why).join(' | '));
+    }
+
+    // ---- FEAT-4, FEAT-10
+    {
+      const f = await event(4, {}, { quals: { kind: 'balanced', matchesPerEntry: 5 }, playoffs: single });
+      await f.post('schedule', { action: 'draw' });
+      const m = (await f.ms())[0];
+      const early = await f.post('match', { action: 'result', match: m.id, red: 3, blue: 1 });
+      check('comp fix FEAT-10: a result entered before the start is refused, a note is not', !early.ok && early.code === 409 && (await f.post('match', { action: 'note', match: m.id, note: 'hi' })).ok, why(early));
+      const same = await f.post('update', { summary: 'x', settings: { run: run('hold') } });
+      check('comp fix FEAT-4: an edit that leaves the qualification settings alone keeps the schedule', same.ok && (await f.ms()).length === 10, why(same));
+      const ed = await f.post('update', { settings: { quals: { kind: 'roundRobin', matchesPerEntry: 1 } } });
+      check('comp fix FEAT-4: changing them clears the schedule and says so', ed.ok && (await f.ms()).length === 0 && /Draw it again/.test(ed.note ?? ''), why(ed));
+      await f.post('status', { to: 'qualification' });
+      check('comp fix FEAT-4: ...so the event plays the format its page names', (await f.ms()).length === 6, String((await f.ms()).length));
+      const late = await C.competitionTestApi.post((await f.row()).slug, 'match', f.org, { action: 'result', match: (await f.ms())[0].id, red: 3, blue: 1 });
+      check('comp fix FEAT-10: ...and after the start a result is taken', late.ok);
+      const g = await event(4, {}, { quals: { kind: 'balanced', matchesPerEntry: 2 }, playoffs: single });
+      await g.post('schedule', { action: 'draw' });
+      const slug = (await g.row()).slug;
+      const redraw = await C.competitionTestApi.post(slug, 'schedule', g.org, { action: 'draw' }, () => g.post('status', { to: 'qualification' }));
+      check('comp fix FEAT-4: a redraw that crosses with the start does not replace the running schedule', !redraw.ok && redraw.code === 409, why(redraw as Answer));
+    }
+
+    // ---- FEAT-6, FEAT-12
+    {
+      const f = await event(2, {}, { checkIn: true, quals: { kind: 'none' }, playoffs: single });
+      const lon = await f.post('update', { region: 'lon' });
+      const gru = await f.post('update', { region: 'gru' });
+      check('comp fix FEAT-6: a region we have no server in is refused, São Paulo is not', !lon.ok && lon.code === 400 && gru.ok, `${why(lon)} | ${why(gru)}`);
+      await db.query("update competitions set region = 'lon' where id = $1", [f.id]);
+      check('comp fix FEAT-6: one saved before this is hosted in the main region', C._test.regionOf(await f.row()) === C._test.regionOf({ ...(await f.row()), region: null }));
+      const at = Date.now() + 864e5;
+      const bad = await f.post('update', { checkinOpensAt: at + 36e5, startsAt: at });
+      check('comp fix FEAT-12: check-in that opens after the start is refused', !bad.ok && bad.code === 400 && /Check-in/.test(bad.error ?? ''), why(bad));
+      check('comp fix FEAT-12: ...one before it is fine, and so is any order with check-in off',
+        (await f.post('update', { checkinOpensAt: at - 36e5, startsAt: at })).ok && (await f.post('update', { checkinOpensAt: at + 36e5, startsAt: at, settings: { checkIn: false } })).ok);
+      const far = await f.post('update', { startsAt: 9e15 });
+      check('comp fix FEAT-12: a date far out of range is refused in a sentence', !far.ok && far.code === 400 && /2020/.test(far.error ?? ''), why(far));
+      await db.query("update competitions set status = 'qualification', checkin_opens_at = now() + interval '2 days', starts_at = now(), settings = settings || '{\"checkIn\": true}' where id = $1", [f.id]);
+      const mid = await f.post('update', { summary: 'y', checkinOpensAt: at + 36e5, startsAt: at });
+      check('comp fix FEAT-12: ...and an event already running can still be edited', mid.ok, why(mid));
+      await f.post('status', { to: 'cancelled' });
+    }
+
+    // ---- FEAT-7, FEAT-8
+    {
+      const f = await event(0, { format: '2v2', teamMode: 'duo', capacity: 2 }, { quals: { kind: 'none' }, playoffs: single });
+      const [a, b, c, d, e, g, h] = await Promise.all(['a', 'b', 'c', 'd', 'e', 'g', 'h'].map((x) => f.person(`cfxduo${x}`)));
+      const enter = async (cap: Who, mate: Who): Promise<number> => {
+        await f.post('register', { partner: `@${mate.userId}` }, cap);
+        await f.post('partner', { accept: true }, mate);
+        return (await cdb.entryOfUser(f.id, cap.userId))!.id;
+      };
+      const ab = await enter(a, b);
+      await f.post('withdraw', {}, a);
+      const ok = await f.post('entries', { action: 'reinstate', entry: ab });
+      check('comp fix FEAT-8: a withdrawn entry can be put back', ok.ok && (await cdb.getEntry(ab))!.status === 'registered', why(ok));
+      await f.post('withdraw', {}, a);
+      const bc = await enter(b, c);
+      const dup = await f.post('entries', { action: 'reinstate', entry: ab });
+      check('comp fix FEAT-7: ...but not while one of its players is in another entry', !dup.ok && dup.code === 409 && /Already entered/.test(dup.error ?? ''), why(dup));
+      await f.post('withdraw', {}, b);
+      await enter(c, b); // B is C's partner now, which takes B's name off A's old entry
+      await cdb.updateEntry(ab, { partnerId: null });
+      const alone = await f.post('entries', { action: 'reinstate', entry: ab });
+      check('comp fix FEAT-7: ...nor a duo of one', !alone.ok && /needs both/.test(alone.error ?? ''), why(alone));
+      await enter(d, e);
+      await db.query('update competition_entries set user_id = $2, partner_id = $3 where id = $1', [bc, g.userId, h.userId]);
+      const full = await f.post('entries', { action: 'reinstate', entry: bc });
+      check('comp fix FEAT-7: ...nor past the capacity', !full.ok && /full/.test(full.error ?? ''), why(full));
+    }
+
+    // ---- the two reviews: only somebody absent loses by forfeit, and what the server caused is called again
+    const pair = { format: '2v2', teamMode: 'solo' };
+    const rr = { kind: 'roundRobin', matchesPerEntry: 1 };
+    const calledOf = async (f: Awaited<ReturnType<typeof event>>) => (await f.ms()).find((m) => m.status === 'called')!;
+    {
+      const final = async () => {
+        const f = await event(4, pair, { quals: { kind: 'none' }, playoffs: single, run: run('forfeit') });
+        await f.post('status', { to: 'selection' });
+        await f.post('status', { to: 'playoffs' });
+        await C.runnerPass();
+        return { f, m: await calledOf(f) }; // seeds 1 and 4 against 2 and 3
+      };
+      const a = await final();
+      await a.f.failed(a.m.id, [a.f.x[0], a.f.x[3]], 'noshow', [a.f.x[1], a.f.x[2]]);
+      let m = (await cdb.getMatch(a.m.id))!;
+      const winner = m.result?.winner === 'red' ? m.red : m.blue;
+      check('comp review 1: the drivers who came and had not pressed Ready beat the better seed, who never came',
+        m.status === 'done' && J(winner.map((s) => s.entry).sort()) === J([a.f.ids[1], a.f.ids[2]].sort()), J([m.status, m.result?.winner]));
+      const b = await final();
+      for (let i = 1; i <= 3; i++) {
+        await b.f.failed(b.m.id, [b.f.x[0], b.f.x[1]], 'noshow', [b.f.x[2], b.f.x[3]]);
+        m = (await cdb.getMatch(b.m.id))!;
+        if (i === 1) check('comp review 1: with somebody there on both sides nobody forfeits: it is called again', m.status === 'scheduled' && m.result === null, J([m.status, m.result]));
+        await C.runnerPass();
+      }
+      check('comp review 1: ...three times, and then the event still moves on', (await b.f.row()).status === 'completed', (await cdb.getMatch(b.m.id))!.status);
+    }
+    for (const rule of ['forfeit', 'hold']) {
+      const f = await event(2, {}, { quals: rr, playoffs: single, run: run(rule) });
+      await f.post('status', { to: 'qualification' });
+      await C.runnerPass();
+      const id = (await calledOf(f)).id;
+      await f.late(id);
+      up(Date.now());
+      await C.runnerPass();
+      const m = (await cdb.getMatch(id))!;
+      check(`comp review 2, 8: a call that ran out while the server was down is made again, not void (${rule})`, m.status === 'called' && m.attempt === 2, J([m.status, m.attempt]));
+      check(`comp review 2: ...and does not count towards the three (${rule})`, (await cdb.failedCalls(f.id, id, rule)) === 0);
+      if (rule === 'forfeit') continue;
+      for (let i = 0; i < 3; i++) {
+        await f.lost(id);
+        await C.runnerPass();
+        if (i === 0) check('comp review 8: "The referee decides": a room that closed is called again without asking the referee', (await cdb.getMatch(id))!.status === 'called', (await cdb.getMatch(id))!.callNote ?? '');
+      }
+      check('comp review 16: ...and says so to its players', (await f.detail()).matches[0].held === true);
+      check('comp review 8: ...and the third time it waits for them', (await cdb.getMatch(id))!.status === 'scheduled' && /3 times/.test((await cdb.getMatch(id))!.callNote ?? ''));
+      await f.post('update', { settings: { run: run('forfeit') } });
+      await C.runnerPass();
+      check('comp review 3: ...and those failures do not count once staff switch to "Their alliance forfeits"', (await cdb.getMatch(id))!.status === 'called', (await cdb.getMatch(id))!.status);
+    }
+    {
+      const f = await event(2, {}, { quals: rr, playoffs: single, run: run('forfeit') });
+      await f.post('status', { to: 'qualification' });
+      const id = (await f.ms())[0].id;
+      await db.query("update competition_matches set attempt = 5, call_note = 'The room closed without a result.' where id = $1", [id]);
+      for (let i = 0; i < 5; i++) await cdb.addLog(f.id, 'system', 'match.uncalled', { match: id, why: 'x' }, false);
+      await C.runnerPass();
+      check('comp review 3: calls that failed before this version do not void a match', (await cdb.getMatch(id))!.status === 'called', (await cdb.getMatch(id))!.status);
+      for (let i = 0; i < 2; i++) {
+        await f.lost(id);
+        await C.runnerPass();
+      }
+      await f.lost(id);
+      await f.set(0, 'withdrawn');
+      await C.runnerPass();
+      const m = (await cdb.getMatch(id))!;
+      check('comp review 3: at the third failure, a player whose opponent has left wins instead of a void', m.status === 'done' && (m.result?.winner === 'red' ? m.red : m.blue)[0].entry === f.ids[1], J([m.status, m.result?.winner]));
+    }
+    {
+      const f = await event(2, {}, { quals: { kind: 'none' }, playoffs: single, run: run('forfeit') });
+      await f.post('status', { to: 'selection' });
+      await f.post('status', { to: 'playoffs' });
+      await C.runnerPass();
+      const { id } = await calledOf(f);
+      for (let i = 0; i < 3; i++) {
+        await f.lost(id);
+        await C.runnerPass();
+      }
+      const m = (await cdb.getMatch(id))!;
+      check('comp: "Their alliance forfeits": a playoff match whose room closed three times waits for the referee, and nobody is knocked out', m.status === 'scheduled' && m.result === null && /3 times/.test(m.callNote ?? ''), J([m.status, m.callNote]));
+      check('comp: ...and its players are told so', (await f.detail()).matches.find((x: { id: number }) => x.id === id)?.held === true);
+    }
+    for (const rule of ['forfeit', 'hold']) {
+      const f = await event(2, {}, { quals: rr, playoffs: single, run: run(rule) });
+      await f.post('status', { to: 'qualification' });
+      await C.runnerPass();
+      const { id } = await calledOf(f);
+      await f.late(id);
+      const base = adapt(db);
+      let landed = false;
+      setPoolForTests({
+        connect: base.connect.bind(base),
+        query: async (t: string, q?: unknown[]) => {
+          if (!landed && /update competition_matches\s+set status/.test(t)) {
+            landed = true;
+            await db.query('update competition_matches set claimed_at = now() where id = $1', [id]);
+          }
+          return base.query(t, q);
+        },
+      } as DbPool);
+      await C.runnerPass();
+      setPoolForTests(base);
+      const m = (await cdb.getMatch(id))!;
+      check(`comp review 4: a match somebody joins while the runner is deciding it is played (${rule})`, landed && m.status === 'called' && m.claimedAt !== null && m.attempt === 1, J([landed, m.status, m.attempt]));
+    }
+    {
+      const f = await event(8, pair, { quals: { kind: 'none' }, playoffs: { ...single, alliances: 4 } });
+      await f.post('status', { to: 'selection' });
+      await f.post('withdraw', {}, f.x[7]);
+      await f.post('status', { to: 'playoffs' });
+      const at = (await f.row()).alliances!.map((a) => a.entries.map((e) => f.ids.indexOf(e) + 1));
+      check('comp review 5: one player short, seed 1 still has a partner and the last seed plays alone', J(at) === J([[1, 7], [2, 6], [3, 5], [4]]), J(at));
+
+      const g = await event(1, {}, { quals: rr, playoffs: single });
+      const h = await event(2, {}, { quals: rr, playoffs: single });
+      await g.post('register', {}, h.x[0]);
+      for (const e of [g, h]) await e.post('status', { to: 'qualification' });
+      await h.post('match', { action: 'call', match: (await h.ms())[0].id });
+      const busy = await g.post('match', { action: 'call', match: (await g.ms())[0].id });
+      await db.query("update competitions set status = 'cancelled' where id = $1", [h.id]); // and nothing after it
+      const free = await g.post('match', { action: 'call', match: (await g.ms())[0].id });
+      check('comp review 6: a call left behind by a cancelled competition holds nobody', !busy.ok && free.ok, `${why(busy)} | ${why(free)}`);
+    }
+    // ---- the merge review
+    {
+      const f = await event(4, {}, { quals: rr, playoffs: single, run: { ...run('hold'), autoCall: false } });
+      await f.post('status', { to: 'qualification' });
+      const mine = (await f.ms()).filter((m) => [...m.red, ...m.blue].some((s) => s.entry === f.ids[0]));
+      await f.post('match', { action: 'call', match: mine[2].id });
+      const me = (await C.competitionTestApi.me(f.x[0])) as { competitions: { called: { matchId: number } | null }[] };
+      check('comp merge: the call bar shows a call behind two matches still to play', me.competitions[0]?.called?.matchId === mine[2].id, J(me.competitions));
+
+      const g = await event(3, {}, { quals: rr, playoffs: single });
+      await g.post('status', { to: 'qualification' });
+      for (const i of [0, 1]) await g.post('withdraw', {}, g.x[i]);
+      const few = await g.post('status', { to: 'selection', force: true });
+      check('comp merge: ending qualifications with too few left is refused before any match is voided', !few.ok && (await g.ms()).every((m) => m.status === 'scheduled'), why(few));
+
+      const h = await event(4, {}, { quals: { kind: 'none' }, playoffs: single });
+      const both = await together(() => h.post('status', { to: 'selection' }), () => h.post('status', { to: 'selection' }));
+      check('comp merge: two presses of "Start alliance selection" start it once', both.filter((x) => x.ok).length === 1 && both.every((x) => x.code !== 500), both.map(why).join(' | '));
+    }
+    {
+      const site = await import('../server/siteState');
+      const was = await repo.getMaintenance();
+      const close = async (active: boolean) => {
+        await repo.setMaintenance({ ...was, active, startsAt: null, endsAt: null, scope: 'site', bypass: [] });
+        await site.refreshLockdown(true);
+      };
+      const f = await event(2, {}, { quals: rr, playoffs: single, run: run('forfeit') });
+      await f.post('status', { to: 'qualification' });
+      await C.runnerPass();
+      const { id } = await calledOf(f);
+      const at = async () => (await cdb.getMatch(id))!;
+      await close(true);
+      await f.late(id);
+      await C.runnerPass();
+      await C.runnerPass();
+      check('comp merge: a call that ran out while the site was closed decides nothing, and nobody is called until it opens', (await at()).status === 'scheduled' && (await at()).attempt === 1, J([(await at()).status, (await at()).attempt]));
+      await close(false);
+      await C.runnerPass();
+      await close(true);
+      await f.failed(id, [f.x[0]]);
+      check('comp merge: ...nor does a driver the closed site kept out forfeit to one who was already in', (await at()).status === 'scheduled' && (await cdb.failedCalls(f.id, id, 'forfeit')) === 0, J([(await at()).status, (await at()).result]));
+      await repo.setMaintenance(was);
+      await site.refreshLockdown(true);
+      await C.runnerPass();
+      check('comp merge: ...and it is called again once the site is open', (await at()).status === 'called' && (await at()).attempt === 3, J([(await at()).status, (await at()).attempt]));
+    }
+    {
+      const f = await event(8, pair, { quals: { kind: 'none' }, playoffs: { ...single, alliances: 4, selection: 'captains' } });
+      await f.post('status', { to: 'selection' });
+      const sel = async () => (await f.detail()).selection!;
+      const spot = (await sel()).alliances.map((a) => a.entries[0]);
+      const out = () => f.post('entries', { action: 'remove', entry: f.ids[0] });
+      const back = () => f.post('entries', { action: 'reinstate', entry: f.ids[0] });
+      await out();
+      await back();
+      check('comp review 13: a captain removed by mistake and put back before the next pick is captain again', J((await sel()).alliances.map((a) => a.entries[0])) === J(spot));
+      await out();
+      await f.post('pick', { entry: f.ids[5] });
+      await f.post('selection', { action: 'undo' });
+      await back();
+      check('comp review 13: ...and after one, once that pick is undone', J((await sel()).alliances.map((a) => a.entries[0])) === J(spot), J((await sel()).alliances));
+      await f.post('pick', { entry: f.ids[4] });
+      await f.post('pick', { entry: f.ids[5] });
+      await f.post('withdraw', {}, f.x[0]);
+      const now = await sel();
+      const take = await f.post('pick', { entry: f.ids[1] });
+      check('comp review 7: a captain picking again cannot break up an alliance that is already full', now.turn === 0 && !now.available.includes(f.ids[1]) && !take.ok && /already full/.test(take.error ?? ''), why(take));
+      await f.post('pick', { entry: f.ids[6] });
+      const lines = (await f.row()).selection.filter((a) => a.kind !== 'pick');
+      check('comp review 9: who left is stored so that an older server skips the line', lines.length === 1 && lines[0].entry === -f.ids[0], J(lines));
+      const g = await event(2, {}, { quals: rr, playoffs: single });
+      await g.post('status', { to: 'qualification' });
+      await g.post('status', { to: 'selection', force: true });
+      await g.post('update', { settings: { playoffs: { ...single, enabled: false } } });
+      const go = await g.post('status', { to: 'playoffs' });
+      check('comp review 10: with the playoffs switched off, starting them is refused and says what to do', !go.ok && /Turn them on/.test(go.error ?? '') && (await g.row()).status === 'selection', why(go));
+    }
+    {
+      const f = await event(4, { capacity: 3 }, { quals: { kind: 'swiss', matchesPerEntry: 3 }, playoffs: single });
+      await f.post('status', { to: 'qualification' });
+      await f.post('entries', { action: 'remove', entry: f.ids[3] });
+      const late = await f.post('entries', { action: 'reinstate', entry: f.ids[3] });
+      check('comp review 11: an entry that was only on the waitlist cannot be put in after the start', !late.ok && late.code === 409 && /not in the draw/.test(late.error ?? ''), why(late));
+      check('comp review 11: ...and its row offers no Reinstate', J((await f.detail()).entries.filter((e) => e.neverDrawn).map((e) => e.id)) === J([f.ids[3]]));
+      const slots = new Set((await f.ms()).flatMap((m) => [...m.red, ...m.blue].map((s) => s.entry)));
+      const bye = f.ids.slice(0, 3).find((e) => !slots.has(e))!;
+      await f.post('entries', { action: 'disqualify', entry: bye });
+      const sat = await f.post('entries', { action: 'reinstate', entry: bye });
+      check('comp review 11: ...while one that sat out the first Swiss round can', sat.ok, why(sat));
+
+      const g = await event(2, {}, { quals: { kind: 'none' }, playoffs: { ...single, finalsBestOf: 3 } });
+      await g.post('status', { to: 'selection' });
+      await g.post('status', { to: 'playoffs' });
+      await db.query(`insert into competition_matches (competition_id, stage, round, number, series_key, status, note) select $1, 'playoff', 0, 1 + g, 'F', 'void', 'Nobody left to play it.' from generate_series(1, 2100) g`, [g.id]);
+      const d = await g.detail().catch(() => null);
+      const win = await g.post('match', { action: 'forfeit', match: (await db.query<{ id: string }>("select id from competition_matches where competition_id = $1 and status = 'scheduled'", [g.id])).rows[0].id, winner: 'red' });
+      const next = win.ok ? (await g.ms()).find((m) => m.status === 'scheduled') : null;
+      check('comp review 12: an event an older server filled with voided playoff matches opens, and its next match takes a free number', d?.matches.length === 1 && next?.number === 2102, `${why(win)} ${d?.matches.length} ${next?.number}`);
+    }
+
+    // ---- the same, at random
+    {
+      const { bad, ...sums } = await fuzzCompetitions((t, q) => db.query(t, q), 30, 7);
+      setPoolForTests(adapt(db)); // the fuzz leaves its own
+      check('comp fuzz: 30 random events with players leaving at every stage all end, nobody in two matches, no champion who left', bad.length === 0 && sums.events === 30, `${J(sums)} ${bad.slice(0, 3).join(' | ')}`);
+    }
   }
 
   await db.close();
